@@ -1,5 +1,7 @@
 # S7 技术验证方案：DeepSeek Flash + Pi Durable 导师循环验证
 
+本方案的应用源码路径、`.env`、pnpm 和 USB 配对命令均以 `repo/learn-pace-mobile/` 为起点。基准脚本继续将本地结果写到仓库根目录的 `tmp/s7-verify/`。
+
 > **定位**：对应 [deeptutor-mobile-parity-plan-v0.3.md](deeptutor-mobile-parity-plan-v0.3.md) §6 的 **S7 技术验证门槛**（不作为 OpenSpec Change，按 M1 S1–S6 的方式独立验证并留档）。  
 > **执行对象**：外部 Codex（及其他研发代理）可直接按本方案实施、跑测并输出 [s7-tutor-loop-verification-report.md](s7-tutor-loop-verification-report.md)。  
 > **前置基线**：M1 已验证 `PiDurableRuntime`（`@earendil-works/pi-durable@1.6.0` + `@earendil-works/pi-ai@1.6.0` 补丁）与 DeepSeek Flash（默认 `openai/deepseek-v4.1-flash`）；Change 1 已归档；当前仓库 `corepack pnpm typecheck && corepack pnpm test` 全绿。

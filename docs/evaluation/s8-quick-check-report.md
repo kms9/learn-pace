@@ -37,7 +37,7 @@
 
 ## 复现
 
-在仓库根目录执行以下命令。脚本读取本地 `.env`，输出每组计时和统计。逐题复核材料保存在忽略的 `tmp/s8-quick-check/` 运行目录，文件写入前会脱敏。
+从 `repo/learn-pace-mobile/` 执行以下命令。脚本读取该目录的 `.env`，输出每组计时和统计。脱敏后的逐题复核材料保存在仓库根目录下被 Git 忽略的 `tmp/s8-quick-check/`。
 
 ```sh
 corepack pnpm --filter @learn-pace/runtime exec node --import tsx ../../scripts/s8-quick-check/run-verify.ts

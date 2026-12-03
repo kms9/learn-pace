@@ -14,11 +14,11 @@
 - **THEN** 页面背景、卡片、状态徽章、主按钮与选中 Tab 均使用统一的 DeepTutor 浅色主题与语义浅底色 Token
 
 ### Requirement: DeepTutor Chinese terminology
-User-facing labels for chat, side chat, and Mastery Path SHALL use the Chinese text from DeepTutor `web/locales/zh/app.json` when an equivalent key exists.
+User-facing labels for chat and Mastery Path SHALL use the Chinese text from DeepTutor `web/locales/zh/app.json` when an equivalent key exists. Learn Pace's selection-based follow-up SHALL use the labels 「问助教」 and 「助教追问」.
 
-#### Scenario: Chat labels match DeepTutor
+#### Scenario: Chat labels and the follow-up action
 - **WHEN** 用户查看问答页的操作按钮与选文工具
-- **THEN** 文案为「新对话」「停止生成」「重新生成」「添加到对话框」「问 Dito」，侧聊标记为「小老师 ×N」
+- **THEN** 文案为「新对话」「停止生成」「重新生成」「添加到对话框」「问助教」，追问标记为「助教追问 ×N」
 
 ### Requirement: Markdown and formula rendering
 Model output SHALL render Markdown structure and LaTeX formulas (`$...$`, `$$...$$`) while stored content stays unchanged; during streaming, unclosed formulas or code blocks MUST display as raw text until complete.

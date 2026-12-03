@@ -20,6 +20,8 @@ dist/
 build/
 coverage/
 *.apk
+*.ipa
+*.xcarchive/
 *.tsbuildinfo
 
 # Expo / React Native

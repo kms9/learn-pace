@@ -80,7 +80,7 @@ The system SHALL let the learner start goal creation from a message, navigating 
 - **THEN** 应用跳转到 `mastery/new` 并携带三个参数，原会话内容与状态不变
 
 ### Requirement: Selection actions on rendered replies
-已完成的助手正文 SHALL 支持通过原生选区直接引用、问 Dito 或转为学习目标。Android SHALL 在选中正文时显示应用操作，兼容只提供标准动作的系统菜单。系统 MUST 核对选文与原始消息的区间。有多处匹配或无法确定原文区间时，系统 SHALL 提示用户在原文中确认选区。
+已完成的助手正文 SHALL 支持通过原生选区直接引用、点「问助教」发起追问或转为学习目标。Android SHALL 在选中正文时显示应用操作，兼容只提供标准动作的系统菜单。系统 MUST 核对选文与原始消息的区间。有多处匹配或无法确定原文区间时，系统 SHALL 提示用户在原文中确认选区。
 
 #### Scenario: Selecting a distinct passage
 - **WHEN** 用户在已渲染的回复里选择一段可唯一定位的文字，并点击「添加到对话框」
