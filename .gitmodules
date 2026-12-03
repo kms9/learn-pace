@@ -9,5 +9,5 @@
 	url = https://github.com/leonyvon/deeptutor-lite.git
 [submodule "deeptutor-mobile"]
 	path = repo/deeptutor-mobile
-	url = https://github.com/HKUDS/DeepTutor.git
+	url = https://github.com/kms9/DeepTutor.git
 	branch = mobile-app

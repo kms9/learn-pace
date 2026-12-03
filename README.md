@@ -7,7 +7,7 @@
 | 根目录 | 开发入口 | 用途 |
 | --- | --- | --- |
 | [`repo/learn-pace-mobile/`](repo/learn-pace-mobile/) | [Expo 客户端与构建指南](repo/learn-pace-mobile/apps/mobile/README.md) | 自有 Learn Pace 应用，也是新学习能力的验证入口。应用界面在 `apps/mobile/`，领域逻辑、应用服务、运行时和存储适配在 `packages/`。 |
-| [`repo/deeptutor-mobile/`](repo/deeptutor-mobile/) | [DeepTutor 移动端构建指南](repo/deeptutor-mobile/apps/mobile/README.md) | DeepTutor `mobile-app` 分支的子模块。移动端在 `apps/mobile/`，依赖同仓库的共享协议与 DeepTutor API。 |
+| [`repo/deeptutor-mobile/`](repo/deeptutor-mobile/) | [DeepTutor 移动端构建指南](repo/deeptutor-mobile/apps/mobile/README.md) | 自有 fork [kms9/DeepTutor](https://github.com/kms9/DeepTutor) 的 `mobile-app` 子模块。移动端在 `apps/mobile/`，依赖同仓库的共享协议与 DeepTutor API。 |
 
 1. 两个应用并行开发。计划在两边交付的能力先在 Learn Pace 实现并验证，记录用户行为、数据约定和验收用例。
 2. 验证通过后，从子模块的 `mobile-app` 基线建立开发分支，按 DeepTutor 的 API、会话和存储架构适配，再在 DeepTutor 移动端独立验收。
@@ -105,7 +105,7 @@ DeepTutor Lite 仅作为轻量化提取参考，不是 Learn Pace 的运行时�
 | 本地路径 | 上游 | 用途 |
 | --- | --- | --- |
 | `upstream/deeptutor` | [HKUDS/DeepTutor](https://github.com/HKUDS/DeepTutor) | LF01/LF02 学习流程、领域模型、Agent 与工具源码 |
-| `repo/deeptutor-mobile` | [HKUDS/DeepTutor · mobile-app](https://github.com/HKUDS/DeepTutor/tree/mobile-app) | DeepTutor 移动端源码参考 |
+| `repo/deeptutor-mobile` | [kms9/DeepTutor · mobile-app](https://github.com/kms9/DeepTutor/tree/mobile-app) | DeepTutor 移动端。远程为自有 fork，`mobile-app` 与官方同名分支对齐。 |
 | `upstream/deeptutor-lite` | [leonyvon/deeptutor-lite](https://github.com/leonyvon/deeptutor-lite) | Pi Agent Core / Pi AI、轻量 Harness、Skills / Tools、LF01 / LF02 提取参考 |
 | `upstream/cherry-studio-mobile` | [CherryHQ/cherry-studio-app](https://github.com/CherryHQ/cherry-studio-app) | React Native / Expo、Pi Durable、本地数据和移动构建参考 |
 
