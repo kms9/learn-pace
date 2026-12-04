@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { createLearningEvidence, createLearningProgress, createPendingQuestion } from "@learn-pace/domain";
+import { createLearningEvidence, createLearningProgress, createPendingQuestion, memorySettingsKey } from "@learn-pace/domain";
 import { MemoryAppStore, MemorySecretStore, type AppStore, type DatabaseSnapshot } from "@learn-pace/infra";
 import { FaultInjectingAppStore } from "@learn-pace/infra/testing";
 import { expect, it, vi } from "vitest";
-import { streamUntilAborted } from "../../../runtime/src/__tests__/deepseek-fixture.js";
+import { completion, streamUntilAborted, text } from "../../../runtime/src/__tests__/deepseek-fixture.js";
 import { AppBootstrapService, RestoreGateError, type BackupEnvelope } from "../index.js";
 import { canonicalJson, maxBackupBytes, type BackupDigest } from "../backup-format.js";
 
@@ -26,9 +26,9 @@ const full: DatabaseSnapshot = {
   learning_progress: [{ status: "active", progress: createLearningProgress({ book_id: "path", name: "约分", version: 4,
     learning_evidence: [createLearningEvidence({ evidence_id: "card", knowledge_point_id: "ratio", result: "correct" })] }) }],
   sessions: [
-    { session_id: "chat", kind: "lf01", title: "问答", path_id: null, mode: null, model_id: null, created_at: 1, updated_at: 1 },
-    { session_id: "study", kind: "mastery", title: "精通约分", path_id: "path", mode: "study", model_id: null, created_at: 2, updated_at: 2 },
-    { session_id: "thread", kind: "little_tutor", title: "小老师", path_id: null, mode: null, model_id: null, created_at: 3, updated_at: 3 },
+    { session_id: "chat", kind: "lf01", title: "问答", path_id: null, mode: null, model_id: null, persona_id: null, compressed_summary: null, summary_up_to_msg_id: null, created_at: 1, updated_at: 1 },
+    { session_id: "study", kind: "mastery", title: "精通约分", path_id: "path", mode: "study", model_id: null, persona_id: null, compressed_summary: null, summary_up_to_msg_id: null, created_at: 2, updated_at: 2 },
+    { session_id: "thread", kind: "little_tutor", title: "小老师", path_id: null, mode: null, model_id: null, persona_id: null, compressed_summary: null, summary_up_to_msg_id: null, created_at: 3, updated_at: 3 },
   ],
   messages: [
     { message_id: "assistant", session_id: "chat", role: "assistant", content: "约分题", status: "committed", turn_id: "chat-turn",
@@ -50,6 +50,12 @@ const full: DatabaseSnapshot = {
   skill_bindings: [],
   provider_connections: [],
   source_bindings: [],
+  personas: [],
+  memory_docs: [],
+  memory_meta: [],
+  memory_snapshots: [],
+  memory_snapshot_changes: [],
+  memory_traces: [],
 };
 
 async function withBackup(baseUrl = gatewayB, payload = full) {
@@ -70,21 +76,39 @@ it("exports all learning data, excludes device key names and values, and restore
   expect(raw).not.toMatch(/source-credential|deepseek-api-key|retiredCredentialRefs|unrecognized-secret-field/);
   expect(JSON.parse(envelope.payload.settings.find(({ name }) => name === modelSetting)!.value).credentialRef).toBeNull();
   const target = harness("target");
-  expect(await target.backup.inspectBackup(raw)).toEqual({ exportedAt: startedAt, formatVersion: 2, counts: {
+  expect(await target.backup.inspectBackup(raw)).toEqual({ exportedAt: startedAt, formatVersion: 2, hasTeachingPreferences: false, hasLearnerProfile: false,
+    hasCustomPersonas: false, sessionPersonaCount: 0, hasMemorySettings: false, counts: {
     paths: 1, sessions: 3, messages: 2, threads: 1, interactions: 1, evidence: 1, knowledge_cards: 1,
-    skills: 0, skill_revisions: 0, skill_bindings: 0, provider_connections: 0, source_bindings: 0,
+    skills: 0, skill_revisions: 0, skill_bindings: 0, provider_connections: 0, source_bindings: 0, personas: 0,
+    memory_docs: 0, memory_meta: 0, memory_snapshots: 0, memory_snapshot_changes: 0, memory_traces: 0,
   }, model: { baseUrl: gatewayB, model: "openai/deepseek-v4.1-flash" } });
   await target.backup.restoreBackup(raw);
   expect(await target.store.exportSnapshot()).toEqual(envelope.payload);
   expect((await target.app.snapshot()).model).toMatchObject({ configured: false, settings: { baseUrl: gatewayB } });
 });
 
+function v10BackupData({ manifest, payload }: BackupEnvelope) {
+  const { memory_docs: _docs, memory_meta: _meta, memory_snapshots: _snapshots,
+    memory_snapshot_changes: _changes, memory_traces: _traces, ...tables } = payload;
+  const { memory_docs: _docCount, memory_meta: _metaCount, memory_snapshots: _snapshotCount,
+    memory_snapshot_changes: _changeCount, memory_traces: _traceCount, ...counts } = manifest.counts;
+  return { payload: { ...tables, sessions: tables.sessions.map(({ compressed_summary: _summary, summary_up_to_msg_id: _through, ...session }) => session) }, counts };
+}
+
+function legacyBackupData(envelope: BackupEnvelope) {
+  const v10 = v10BackupData(envelope);
+  const { personas: _personas, sessions, ...tables } = v10.payload;
+  const { personas: _count, ...counts } = v10.counts;
+  return { payload: { ...tables, sessions: sessions.map(({ persona_id: _id, ...session }) => session) }, counts };
+}
+
 it.each([5, 6])("authenticates the original schema v%i backup before adding empty tables", async (schema) => {
   const { envelope } = await withBackup();
+  const legacy = legacyBackupData(envelope);
   const { knowledge_cards: cards, skills: _skills, skill_revisions: _revisions, skill_bindings: _bindings,
-    provider_connections: _connections, source_bindings: _sources, ...base } = envelope.payload;
+    provider_connections: _connections, source_bindings: _sources, ...base } = legacy.payload;
   const { knowledge_cards: count, skills: _sc, skill_revisions: _rc, skill_bindings: _bc,
-    provider_connections: _cc, source_bindings: _mc, ...baseline } = envelope.manifest.counts;
+    provider_connections: _cc, source_bindings: _mc, ...baseline } = legacy.counts;
   const payload = schema === 5 ? base : { ...base, knowledge_cards: cards };
   const manifest = { ...envelope.manifest, format_version: 1, schema_version: schema,
     counts: schema === 5 ? baseline : { ...baseline, knowledge_cards: count } };
@@ -96,17 +120,17 @@ it.each([5, 6])("authenticates the original schema v%i backup before adding empt
   expect((await target.backup.inspectBackup(raw))).toMatchObject({ formatVersion: 1,
     counts: { knowledge_cards: schema === 5 ? 0 : 1, skills: 0 } });
   await target.backup.restoreBackup(raw);
-  expect(await target.store.exportSnapshot()).toEqual({ ...base, knowledge_cards: schema === 5 ? [] : cards,
-    skills: [], skill_revisions: [], skill_bindings: [], provider_connections: [], source_bindings: [] });
+  expect(await target.store.exportSnapshot()).toEqual({ ...envelope.payload, knowledge_cards: schema === 5 ? [] : cards });
   await expect(target.backup.inspectBackup(raw.replace('"paths":1', '"paths":2'))).rejects.toThrow("完整性");
   const latest = await target.backup.exportBackup();
-  expect(latest.manifest).toMatchObject({ format_version: 2, schema_version: 9, counts: { knowledge_cards: schema === 5 ? 0 : 1 } });
+  expect(latest.manifest).toMatchObject({ format_version: 2, schema_version: 12, counts: { knowledge_cards: schema === 5 ? 0 : 1 } });
 });
 
 it("restores a v2 schema v7 backup and starts with empty external knowledge tables", async () => {
   const { envelope } = await withBackup();
-  const { provider_connections: _connections, source_bindings: _bindings, ...payload } = envelope.payload;
-  const { provider_connections: _pc, source_bindings: _bc, ...counts } = envelope.manifest.counts;
+  const legacy = legacyBackupData(envelope);
+  const { provider_connections: _connections, source_bindings: _bindings, ...payload } = legacy.payload;
+  const { provider_connections: _pc, source_bindings: _bc, ...counts } = legacy.counts;
   const manifest = { ...envelope.manifest, schema_version: 7, counts };
   const digest = await sha256(canonicalJson({ manifest, payload }));
   const target = harness("legacy-v7");
@@ -114,15 +138,18 @@ it("restores a v2 schema v7 backup and starts with empty external knowledge tabl
   expect(await target.store.exportSnapshot()).toEqual(envelope.payload);
 });
 
-it("restores a v2 schema v8 backup with existing learning data and local skills", async () => {
+it.each([8, 9])("restores a v2 schema v%i backup with existing learning data and local skills", async (schema) => {
   const source = await withBackup();
   await installExampleSkill(source);
-  const { manifest: latest, payload } = await source.backup.exportBackup();
-  const manifest = { ...latest, schema_version: 8 };
+  const envelope = await source.backup.exportBackup();
+  const { payload, counts } = legacyBackupData(envelope);
+  const manifest = { ...envelope.manifest, schema_version: schema, counts };
   const digest = await sha256(canonicalJson({ manifest, payload }));
   const target = harness("legacy-v8");
   await target.backup.restoreBackup(JSON.stringify({ manifest, payload, integrity: { algorithm: "sha256", digest } }));
   const actual = await target.store.exportSnapshot();
+  expect(actual.personas).toEqual([]);
+  expect(actual.sessions.every(({ persona_id }) => persona_id === null)).toBe(true);
   expect(actual.learning_progress).toEqual(payload.learning_progress);
   expect(actual.skills).toEqual(payload.skills.map((skill) => ({ ...skill, enabled: 0 })));
   expect(actual.skill_bindings).toEqual(payload.skill_bindings.map((binding) => ({ ...binding, enabled: 0 })));
@@ -379,3 +406,148 @@ it.each(["unsafe path", "missing revision", "orphan revision", "wrong revision"]
     expect(await target.store.exportSnapshot()).toEqual(before);
   },
 );
+
+const settings = { name: memorySettingsKey, value: '{"dedup":{"iterations":2,"auto_after_update":false}}' };
+const withMemory: DatabaseSnapshot = {
+  ...full, settings: [...full.settings, settings],
+  memory_docs: [
+    { layer: "L2", doc_key: "chat", content: "# 问答\n\n## 主题\n- 练习约分 [^1] <!--m_00000000000000000000000001-->\n\n[^1]: chat:chat\n", updated_at: 2 },
+    { layer: "L3", doc_key: "profile", content: "# 画像\n\n## 观察\n- 正在学习分数 [^1] <!--m_00000000000000000000000002-->\n\n[^1]: chat\n", updated_at: 2 },
+  ],
+  memory_meta: [{ layer: "L2", doc_key: "chat", meta_json: '{"version":2,"seen_entity_fingerprints":{"chat:chat":"ab12345678901234"}}', updated_at: 2 }],
+  memory_snapshots: [{ surface: "chat", state_json: '{"chat":{"fingerprint":"ab12345678901234","label":"问答"}}', updated_at: 2 }],
+  memory_snapshot_changes: [{ change_id: "00000000000000000000000003", surface: "chat", kind: "added",
+    entity_id: "chat", label: "问答", prev_fingerprint: null, new_fingerprint: "ab12345678901234", created_at: 2 }],
+  memory_traces: [{ trace_id: "chat:00000000000000000000000004", surface: "chat", kind: "query",
+    payload_json: '{"query":"怎么约分？"}', session_id: "chat", turn_id: "chat-turn", created_at: 2 }],
+};
+
+it("预览并恢复 v11 的五张记忆表和本机整理设置", async () => {
+  const { envelope } = await withBackup(gatewayB, withMemory);
+  const target = harness("memory-target");
+  const raw = JSON.stringify(envelope);
+  expect(Object.keys(envelope.payload)).toHaveLength(19);
+  expect(envelope.manifest).toMatchObject({ schema_version: 12, counts: { memory_docs: 2, memory_traces: 1 } });
+  expect(await target.backup.inspectBackup(raw)).toMatchObject({
+    hasMemorySettings: true, counts: { memory_docs: 2, memory_traces: 1 },
+  });
+  await target.backup.restoreBackup(raw);
+  expect(await target.store.exportSnapshot()).toEqual(envelope.payload);
+});
+
+it("确认 v10 的原始五张表缺席及摘要后恢复旧数据，移除当前记忆和旧版同名设置", async () => {
+  const { envelope } = await withBackup(gatewayB, withMemory);
+  const { payload, counts } = v10BackupData(envelope);
+  const manifest = { ...envelope.manifest, schema_version: 10, counts };
+  const digest = await sha256(canonicalJson({ manifest, payload }));
+  const raw = JSON.stringify({ manifest, payload, integrity: { algorithm: "sha256", digest } });
+  const target = harness("memory-legacy");
+  await target.store.replaceSnapshot(withMemory);
+  expect(await target.backup.inspectBackup(raw)).toMatchObject({
+    hasMemorySettings: false, counts: { memory_docs: 0, memory_traces: 0 },
+  });
+  await target.backup.restoreBackup(raw);
+  expect(await target.store.exportSnapshot()).toMatchObject({
+    sessions: payload.sessions, memory_docs: [], memory_meta: [], memory_snapshots: [],
+    memory_snapshot_changes: [], memory_traces: [],
+  });
+  expect(await target.store.readSetting(memorySettingsKey)).toBeNull();
+});
+
+it("拒绝内容篡改和重算摘要后仍不合法的文档键与记忆设置", async () => {
+  const { envelope } = await withBackup(gatewayB, withMemory);
+  const target = harness("memory-invalid");
+  await target.store.replaceSnapshot(full);
+  const original = await target.store.exportSnapshot();
+  const invalidKey = { ...envelope.payload, memory_docs: envelope.payload.memory_docs.map((doc) => ({ ...doc, doc_key: "未知" })) };
+  await expect(target.backup.restoreBackup(JSON.stringify({ ...envelope, payload: invalidKey }))).rejects.toThrow("完整性");
+  const invalidSettings = { ...envelope.payload, settings: envelope.payload.settings.map((row) =>
+    row.name === memorySettingsKey ? { ...row, value: '{"chunking":{"boundary":"未知"}}' } : row) };
+  for (const payload of [invalidKey, invalidSettings]) {
+    const digest = await sha256(canonicalJson({ manifest: envelope.manifest, payload }));
+    await expect(target.backup.restoreBackup(JSON.stringify({
+      ...envelope, payload, integrity: { algorithm: "sha256", digest },
+    }))).rejects.toThrow("数据结构无效");
+    expect(await target.store.exportSnapshot()).toEqual(original);
+  }
+});
+
+it("提交 v11 恢复后取消旧运行、清空撤销记录并替换记忆服务", async () => {
+  const aborted = vi.fn();
+  const blocked = streamUntilAborted(aborted);
+  let requests = 0;
+  const fetch: typeof globalThis.fetch = (url, init) => {
+    if (++requests === 1) return Promise.resolve(completion([text('{"facts":[{"section":"话题","text":"练习约分","refs":["chat:chat"]}]}')]));
+    return blocked(url, init);
+  };
+  const { envelope } = await withBackup(gatewayB, withMemory);
+  const target = harness("restore-active-memory", new MemoryAppStore(), fetch);
+  await target.store.replaceSnapshot(full);
+  await target.app.saveModelSettings({ baseUrl: gatewayB, apiKey: "fixture" });
+  const clock = { nowSeconds: () => startedAt };
+  const previous = target.app.createMemoryServices(clock);
+  await previous.service.saveSettings({ dedup: { auto_after_update: false } });
+  const key = { layer: "L2", docKey: "chat" } as const;
+  await previous.runs.run(key, "update", { budget: 1 });
+  expect(previous.runs.undoCount(key)).toBe(1);
+  let begin = () => {};
+  const started = new Promise<void>((resolve) => { begin = resolve; });
+  const running = previous.runs.run(key, "audit", {}, (event) => { if (event.type === "delta") begin(); });
+  await started;
+  await target.backup.restoreBackup(JSON.stringify(envelope));
+  expect(await running).toBe("cancelled");
+  expect(aborted).toHaveBeenCalledOnce();
+  const current = target.app.createMemoryServices(clock);
+  expect(current.service).not.toBe(previous.service);
+  expect(current.runs.undoCount(key)).toBe(0);
+  expect(previous.runs.undoCount(key)).toBe(0);
+  await expect(previous.runs.undo(key)).rejects.toThrow("备份已恢复");
+  expect(await target.store.getMemoryDoc(key)).toEqual(withMemory.memory_docs[0]);
+  expect(await current.service.readSettings()).toMatchObject({ dedup: { iterations: 2, auto_after_update: false } });
+});
+
+it("保留 v12 的结构化摘要，拒绝非法摘要，对原始 v11 的两列补空", async () => {
+  const source = await withBackup();
+  const summary = JSON.stringify({ version: 1, covered_digest: "0123456789abcdef", covered_archive_ids: ["hs-tutor-a"],
+    learner_state: [], preferences: [], open_items: [], teaching_history: [], source_anchors: [] });
+  await source.store.setMasterySummary("study", summary, "a");
+  const { manifest, payload } = await source.backup.exportBackup();
+  const target = harness("v12");
+  async function signed(data: unknown, schema: number) {
+    const envelope = { manifest: { ...manifest, schema_version: schema }, payload: data };
+    return JSON.stringify({ ...envelope, integrity: { algorithm: "sha256", digest: await sha256(canonicalJson(envelope)) } });
+  }
+  await target.backup.restoreBackup(await signed(payload, 12));
+  expect((await target.store.getSession("study"))?.compressed_summary).toBe(summary);
+  const invalid = structuredClone(payload);
+  invalid.sessions.find(row => row.session_id === "study")!.compressed_summary = "{}";
+  await expect(target.backup.restoreBackup(await signed(invalid, 12))).rejects.toThrow();
+  expect((await target.store.getSession("study"))?.compressed_summary).toBe(summary);
+  const legacy = { ...payload, sessions: payload.sessions.map(({ compressed_summary, summary_up_to_msg_id, ...row }) => row) };
+  await target.backup.restoreBackup(await signed(legacy, 11));
+  expect(await target.store.getSession("study")).toMatchObject({ compressed_summary: null, summary_up_to_msg_id: null });
+});
+
+it("预览基础档案并从备份恢复，临时草稿不进入备份", async () => {
+  const source = await withBackup();
+  const raw = JSON.stringify({ schema_version:1, updated_at:1, age:12, grade_level:"七年级" });
+  await source.store.writeSetting("learner_account_profile",raw);
+  await source.store.writeSetting("learner_account_profile_draft",'{"age":"invalid-draft"}');
+  const data = JSON.stringify(await source.backup.exportBackup());
+  expect(data).not.toContain("invalid-draft");
+  const target = harness("account");
+  expect((await target.backup.inspectBackup(data)).hasLearnerProfile).toBe(true);
+  await target.backup.restoreBackup(data);
+  expect(await target.store.readSetting("learner_account_profile")).toBe(raw);
+  await target.backup.restoreBackup(JSON.stringify(source.envelope));
+  expect(await target.store.readSetting("learner_account_profile")).toBeNull();
+});
+
+it("导出剥离可重建的探索建议，恢复时清空本机既有缓存", async () => {
+  const { store,backup } = await withBackup();
+  await store.writeSetting("memory-starter-suggestions","现有设备专用的缓存");
+  const exported = await backup.exportBackup();
+  expect(exported.payload.settings.map(row => row.name)).not.toContain("memory-starter-suggestions");
+  await backup.restoreBackup(JSON.stringify(exported));
+  expect(await store.readSetting("memory-starter-suggestions")).toBeNull();
+});

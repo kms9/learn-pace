@@ -1,28 +1,49 @@
 import {
-  bindBuiltinReviewStrategy, createLearningProgress, derivePathStatus, findKnowledgePoint, isAssessedMastered,
+  bindBuiltinReviewStrategy, createLearningProgress, derivePathStatus, effectiveAssessments, findKnowledgePoint, isAssessedMastered,
   isMastered, objectiveReport, pathDisplayName, rebindOutlineQuestion, resetProgress, schedulerForProgress,
   setLearnerMasteryOverride, stateDigest, validateDesiredRetention,
-  type LearningProgress, type SessionMode, type TopicSource,
+  type LearningProgress, type SessionMode, type TeachingSuggestion, type TopicSource,
 } from "@learn-pace/domain";
-import type { AppStore, Clock, StoredInteraction, StoredMessage, StoredSession } from "@learn-pace/infra";
+import { VersionConflictError, type AppStore, type Clock, type StoredInteraction, type StoredMessage, type StoredSession } from "@learn-pace/infra";
 import { PiDurableRuntime, type ModelConfig } from "@learn-pace/runtime";
 import { readAssistantName } from "../assistant-name.js";
 import { materialChatMessage } from "../chat-quick-check.js";
 import { ChatTurnError, ChatTurns, limitText, type MessageObserver, type PrepareTurn } from "../chat-turns.js";
 import { readLearningRecords } from "../learning-home.js";
+import { LearnerAccountProfileService } from "../learner-account-profile.js";
+import { buildTeachingPreferencesInstruction, LearnerPreferencesService } from "../learner-preferences.js";
+import { requirePersona, resolveTurnPersona } from "../personas.js";
 import { restoreGateFor } from "../restore-gate.js";
-import { masteryInstructions, masteryOpeningMessage, reviewOpeningMessage } from "./prompts.js";
+import { hasKnowledgeValue } from "../extensions/knowledge/provider.js";
+import { registerKnowledgeTools } from "../extensions/knowledge/knowledge-tools.js";
+import { redactDownloadUrls } from "../extensions/knowledge/source-ledger.js";
+import type { KnowledgeService } from "../extensions/knowledge/knowledge-service.js";
+import { MemoryService } from "../memory/service.js";
+import { MasteryBoundedContextService } from "./bounded-memory.js";
+import { masterySummaryInstructions, masteryInstructions, masteryOpeningMessage, reviewOpeningMessage } from "./prompts.js";
 import type { MasteryHandoff } from "./nav-tools.js";
 import { saveProgress } from "./persistence.js";
 import { reviewPlan } from "./review.js";
+import { defaultLearnerProfile, type LearnerProfilePatch } from "./learner-profile.js";
 import { masteryStatus } from "./status.js";
 import { registerMasteryTools, ToolRefusal, type OutlinePreview } from "./tools/index.js";
 import { displayStudyAnswer, projectStudyCard, savedAnswers, StaleInteractionError, StudyInteractions, type Answers, type StudyCard } from "./study.js";
 
 const blocked = "同一精通目标的另一会话正在进行，请等它结束再发送";
 const emptyOutline = "还没有可以学习的大纲。请留在「编辑大纲」模式，先和导师定下大纲。";
+const staleSuggestion = "教学建议已变化，请查看更新后的下一步。";
+
+function practiceFocus(messages: readonly StoredMessage[]): string | undefined {
+  for (const message of [...messages].reverse()) {
+    if (message.role !== "user" && message.role !== "system") continue;
+    const id = message.metadata?.mastery_focus_objective_id;
+    if (typeof id === "string") return id;
+  }
+  return undefined;
+}
 
 const toolLabels = new Map([
+  ["compress_history", "正在整理早期课堂记录…"],
   ["read_source", "正在读取资料…"], ["mastery_profile", "正在更新学习档案…"],
   ["mastery_build", "正在整理大纲…"], ["mastery_revise", "正在修订大纲…"],
   ["mastery_mode", "正在切换模式…"], ["mastery_quiz", "正在准备题目…"],
@@ -36,18 +57,26 @@ export function masteryToolStatusLabel(toolName: string): string {
   return toolLabels.get(toolName) ?? "正在处理…";
 }
 
+export function canRegenerateMasteryReply(message: StoredMessage): boolean {
+  const runtime = message.metadata?.runtime;
+  return message.role === "assistant" && message.status === "committed" && !!runtime && typeof runtime === "object" &&
+    "tools" in runtime && Array.isArray(runtime.tools) && runtime.tools.length === 0;
+}
+
 type ActivityObserver = (toolName: string | null) => void;
 type OutlineCommit = { sessionId: string; turnId: string };
 
 export type TopicMaterial =
   | { kind: "chat"; sessionId: string; messageId?: string; excerpt?: string }
-  | { kind: "text_note"; label?: string; text: string };
+  | { kind: "text_note"; label?: string; text: string }
+  | { kind: "knowledge_base"; bindingId: string };
 
 export type SubmitAnswerResult = { kind: "turn"; message: StoredMessage } | { kind: "receipt"; card: StudyCard };
 
 export class MasterySessionService {
   private readonly turns: ChatTurns;
   private readonly study: StudyInteractions;
+  private readonly bounded: MasteryBoundedContextService;
   private readonly previews = new Map<string, OutlinePreview>();
   private readonly observers = new Map<string, Set<() => void>>();
   private readonly changeObservers = new Set<() => void>();
@@ -56,10 +85,12 @@ export class MasterySessionService {
 
   constructor(private readonly store: AppStore, private readonly clock: Clock, private readonly makeId: () => string,
     getModelConfig: () => Promise<ModelConfig | null>, private readonly fetch?: typeof globalThis.fetch,
-    private readonly restoreGate = restoreGateFor(store), private readonly reviewChanged?: (requestPermission: boolean) => void) {
+    private readonly restoreGate = restoreGateFor(store), private readonly reviewChanged?: (requestPermission: boolean) => void,
+    private readonly knowledge?: KnowledgeService, private readonly getMemory = () => new MemoryService(store, clock, knowledge)) {
+    this.bounded = new MasteryBoundedContextService(store, clock, knowledge, fetch);
     this.turns = new ChatTurns(store, clock, makeId, getModelConfig, restoreGate);
     this.study = new StudyInteractions(store, () => this.clock.nowSeconds(), makeId,
-      (id) => this.requirePath(id), (progress) => this.persist(progress), fetch, reviewChanged);
+      (id) => this.requirePath(id), async (progress) => { await this.persist(progress); }, fetch, reviewChanged);
   }
 
   async createTopic(input: { goal: string; emoji?: string; materials?: readonly TopicMaterial[] }) {
@@ -98,15 +129,37 @@ export class MasterySessionService {
       (message.role === "user" || message.role === "assistant") && message.content.trim()).map(materialChatMessage);
   }
 
+  private async knowledgeLibraries(path: LearningProgress) {
+    const sources = (path.topic_sources ?? []).filter(source => source.kind === "knowledge_base" && source.binding_id);
+    if (!sources.length) return [];
+    const available = new Set((await this.knowledge?.listAvailableBindings() ?? []).map(binding => binding.binding_id));
+    return sources.map(source => ({ id: source.id, bindingId: source.binding_id!, label: source.label, available: available.has(source.binding_id!) }));
+  }
+
   async readTopic(pathId: string) {
     const path = await this.requirePath(pathId);
     const [sessions, open] = await Promise.all([this.listSessions(pathId), this.store.getOpenInteraction(pathId)]);
     const now = this.clock.nowSeconds();
     const plan = reviewPlan(path, now);
-    const status = masteryStatus(path, "outline", now, open, undefined, plan);
+    const status = masteryStatus(path, "study", now, open, undefined, { plan });
     return { pathId, name: status.path_name, goal: status.goal, emoji: path.emoji ?? "🧭", status: status.summary.status,
-      summary: status.summary, sources: status.sources, map: status.map, next: status.next, sessions,
-      learnerProfile: path.learner_profile, reviewPlan: plan };
+      summary: status.summary, sources: status.sources, libraries: await this.knowledgeLibraries(path), map: status.map, next: status.next, sessions,
+      learnerProfile: path.learner_profile, revision: path.version, reviewPlan: plan, teachingSuggestion: status.teaching_suggestion };
+  }
+
+  async updateLearnerProfile(pathId: string, patch: LearnerProfilePatch, expectedVersion: number) {
+    const result = await this.restoreGate.write(() => this.restoreGate.writeLearningPath(pathId, () =>
+      this.store.runInTransaction(async (tx) => {
+        const progress = await this.requirePath(pathId, tx);
+        if (progress.version !== expectedVersion) throw new VersionConflictError();
+        const now = this.clock.nowSeconds();
+        const learnerProfile = { ...defaultLearnerProfile, ...progress.learner_profile, ...patch, updated_at: now };
+        await saveProgress(tx, { ...progress, learner_profile: learnerProfile }, now);
+        return { learnerProfile, revision: progress.version + 1 };
+      })));
+    this.publish(pathId);
+    for (const notify of this.changeObservers) notify();
+    return result;
   }
 
   async reviewPlan(pathId: string) {
@@ -142,7 +195,7 @@ export class MasterySessionService {
   async renameTopic(pathId: string, rawName: string) {
     const name = rawName.trim();
     if (!name || [...name].length > 120) throw new ChatTurnError("请输入 1–120 个字符的名称");
-    return this.withPath(pathId, "", async () => this.persist({ ...await this.requirePath(pathId), name }));
+    return this.withPath(pathId, "", async () => { await this.persist({ ...await this.requirePath(pathId), name }); });
   }
 
   async resetTopic(pathId: string) {
@@ -184,11 +237,11 @@ export class MasterySessionService {
     }));
   }
 
-  async createSession(pathId: string, mode: SessionMode): Promise<StoredSession> {
+  async createSession(pathId: string, mode: SessionMode, personaId?: string | null): Promise<StoredSession> {
     return this.withPath(pathId, "", async () => {
       const progress = await this.requirePath(pathId);
       this.assertAdmission(mode, progress);
-      return this.insertSession(progress, mode);
+      return this.insertSession(progress, mode, this.makeId(), this.store, await requirePersona(this.store, personaId));
     });
   }
 
@@ -233,34 +286,59 @@ export class MasterySessionService {
     });
   }
 
-  async startObjectivePractice(pathId: string, objectiveId: string) {
+  async startObjectivePractice(pathId: string, objectiveId: string, choice?: TeachingSuggestion | "continue") {
     return this.restoreGate.write(async () => {
-      const { session, message } = await this.withPath(pathId, "", async () => {
+      const open = await this.store.getOpenInteraction(pathId);
+      if (open) return { session: await this.requireSession(pathId, open.session_id), opening: Promise.resolve(null) };
+      const { session, message, metadata } = await this.withPath(pathId, "", async () => {
+        const pending = await this.store.getOpenInteraction(pathId);
+        if (pending) return { session: await this.requireSession(pathId, pending.session_id), message: null };
         const progress = await this.requirePath(pathId);
         const objective = findKnowledgePoint(progress, objectiveId).kp;
         if (!objective) throw new ChatTurnError("找不到该知识点");
         const mode = isMastered(progress, objective) ? "review" : "study";
         this.assertAdmission(mode, progress);
-        return { session: await this.insertSession(progress, mode), message: mode === "review"
-          ? reviewOpeningMessage([objective.name]) : `我想重练「${objective.name}」。请带我针对这个知识点做一道练习。` };
+        if (choice && choice !== "continue") {
+          const suggestion = masteryStatus(progress, "study", this.clock.nowSeconds()).teaching_suggestion;
+          if (!suggestion || JSON.stringify(suggestion) !== JSON.stringify(choice) || choice.target_objective_id !== objectiveId) {
+            throw new ChatTurnError(staleSuggestion);
+          }
+        }
+        const selected = choice && choice !== "continue" ? choice : undefined;
+        const metadata = { mastery_focus_objective_id: objectiveId,
+          ...(selected && { mastery_teaching_activity: selected }),
+          ...(choice === "continue" && { mastery_continue_objective: true }) };
+        const session = await this.store.runInTransaction(async (tx) => {
+          const created = await this.insertSession(progress, mode, this.makeId(), tx);
+          await tx.saveMessage({ message_id: this.makeId(), session_id: created.session_id, role: "system", status: "committed",
+            content: "", turn_id: null, created_at: created.created_at, metadata });
+          return created;
+        });
+        const message = mode === "review" ? reviewOpeningMessage([objective.name])
+          : selected && "prerequisite_id" in selected
+            ? `先${selected.kind === "teach_then_check_prerequisite" ? "讲解再检查" : "简短检查"}「${selected.prerequisite_name}」，保留原学习目标「${objective.name}」。`
+            : choice === "continue" ? `先直接学习原目标「${objective.name}」。`
+              : `请根据我最近的作答，带我继续学习「${objective.name}」。`;
+        return { session, message, metadata };
       });
-      return { session, opening: this.sendOpening(session, message) };
+      return { session, opening: message === null ? Promise.resolve(null) : this.sendOpening(session, message, metadata) };
     });
   }
 
-  private sendOpening(session: StoredSession, message: string) {
+  private sendOpening(session: StoredSession, message: string, metadata?: Record<string, unknown>) {
     const opening = this.restoreGate.write(async () => await this.turns.configured()
-      ? this.send(session.path_id!, session.session_id, message) : null);
+      ? this.sendTurn(session.path_id!, session.session_id, message, undefined, metadata) : null);
     // 进入会话时，开场消息可继续在后台生成。
     void opening.catch(() => {});
     return opening;
   }
 
-  private async insertSession(progress: LearningProgress, mode: SessionMode, sessionId = this.makeId(), store = this.store) {
+  private async insertSession(progress: LearningProgress, mode: SessionMode, sessionId = this.makeId(), store = this.store,
+    personaId: string | null = null) {
     const now = this.clock.nowSeconds();
     const session: StoredSession = {
       session_id: sessionId, kind: "mastery", path_id: progress.book_id, mode,
-      title: pathDisplayName(progress), model_id: null, created_at: now, updated_at: now,
+      title: pathDisplayName(progress), model_id: null, persona_id: personaId, compressed_summary: null, summary_up_to_msg_id: null, created_at: now, updated_at: now,
     };
     await store.saveSession(session);
     return session;
@@ -272,7 +350,8 @@ export class MasterySessionService {
       this.requirePath(pathId), this.store.listMessages(sessionId), this.store.getOpenInteraction(pathId),
       this.store.listInteractionsBySession(sessionId),
     ]);
-    return { session, messages, status: masteryStatus(path, session.mode!, this.clock.nowSeconds(), open, sessionId),
+    return { session, libraries: await this.knowledgeLibraries(path), messages: messages.filter(({ role }) => role !== "system"),
+      status: masteryStatus(path, session.mode!, this.clock.nowSeconds(), open, sessionId, { focusObjectiveId: practiceFocus(messages) }),
       cards: cards.filter(({ path_id }) => path_id === pathId).map(projectStudyCard) };
   }
 
@@ -335,13 +414,32 @@ export class MasterySessionService {
 
   async send(pathId: string, sessionId: string, content: string, onMessage?: MessageObserver) {
     if (!content.trim()) throw new ChatTurnError("请输入消息");
+    return this.sendTurn(pathId, sessionId, content, onMessage);
+  }
+
+  private sendTurn(pathId: string, sessionId: string, content: string, onMessage?: MessageObserver, metadata?: Record<string, unknown>) {
     return this.withPath(pathId, sessionId, async (signal) =>
-      this.turns.send(await this.requireSession(pathId, sessionId), content, [], this.prepare, signal, onMessage));
+      this.turns.send(await this.requireSession(pathId, sessionId), content, [], this.prepare, signal, onMessage, metadata));
   }
 
   async retry(pathId: string, sessionId: string, replyId: string, onMessage?: MessageObserver) {
     return this.withPath(pathId, sessionId, async (signal) =>
       this.turns.repeat(await this.requireSession(pathId, sessionId), replyId, "retry", this.prepare, signal, onMessage));
+  }
+
+  async regenerate(pathId: string, sessionId: string, replyId: string, onMessage?: MessageObserver) {
+    return this.withPath(pathId, sessionId, async (signal) => {
+      const session = await this.requireSession(pathId, sessionId);
+      const reply = await this.store.getMessage(replyId);
+      if (!reply || reply.session_id !== sessionId || !canRegenerateMasteryReply(reply)) {
+        throw new ChatTurnError("此回合包含学习操作，请另发一条消息。");
+      }
+      return this.turns.repeat(session, replyId, "regenerate", this.prepare, signal, onMessage);
+    });
+  }
+
+  saveAnswerDraft(pathId: string, sessionId: string, interactionId: string, answers: Answers) {
+    return this.restoreGate.write(() => this.study.saveDraft({ pathId, sessionId }, interactionId, answers));
   }
 
   async submitAnswer(pathId: string, sessionId: string, interactionId: string, answers: Answers,
@@ -390,11 +488,13 @@ export class MasterySessionService {
     });
   }
 
-  async objectiveEvidence(pathId: string, pointId: string) {
+  async objectiveEvidence(pathId: string, pointId: string, evidenceId?: string) {
     const progress = await this.requirePath(pathId);
     const report = objectiveReport(progress, pointId, this.clock.nowSeconds());
     if (!report) throw new ChatTurnError("找不到该知识点");
-    return { ...report, learnerOverride: Boolean(progress.learner_mastery_overrides[pointId]),
+    const selected = evidenceId === undefined ? undefined
+      : effectiveAssessments(progress, pointId).find(({ evidence_id }) => evidence_id === evidenceId);
+    return { ...report, selected, learnerOverride: Boolean(progress.learner_mastery_overrides[pointId]),
       attempts: progress.quiz_attempts.filter((item) => item.knowledge_point_id === pointId).map((item) => ({
       questionId: item.question_id, answer: String(item.user_answer ?? ""), result: item.result,
       independent: item.independent, voided: item.voided, at: item.timestamp,
@@ -419,6 +519,13 @@ export class MasterySessionService {
 
   private async resolveSource(material: TopicMaterial, now: number): Promise<TopicSource> {
     const id = this.makeId();
+    if (material.kind === "knowledge_base") {
+      const result = await this.knowledge?.authorize(material.bindingId);
+      if (!result || !hasKnowledgeValue(result)) throw new ChatTurnError("知识库需要重新连接，请重新选择资料。");
+      const binding = result.value.binding;
+      return { id, kind: "knowledge_base", binding_id: binding.binding_id, provider: "ima",
+        label: limitText(redactDownloadUrls(binding.name), 80), excerpt: limitText(redactDownloadUrls(binding.description), 280), created_at: now };
+    }
     if (material.kind === "text_note") {
       if (!material.text.trim()) throw new ChatTurnError("文本笔记不能为空");
       return { id, kind: "text_note", label: limitText(material.label?.trim() || "文本笔记", 80),
@@ -480,9 +587,9 @@ export class MasterySessionService {
 
   private async persist(progress: LearningProgress, outline?: OutlineCommit) {
     const now = this.clock.nowSeconds();
-    await this.store.runInTransaction(async (tx) => {
-      await saveProgress(tx, progress, now);
-      if (!outline) return;
+    const committed = await this.store.runInTransaction(async (tx) => {
+      const saved = await saveProgress(tx, progress, now);
+      if (!outline) return saved;
       const locations = new Map(progress.modules.flatMap((module) => module.knowledge_points)
         .map(({ id, module_id }) => [id, module_id]));
       const abandoned = [];
@@ -495,8 +602,10 @@ export class MasterySessionService {
       await tx.appendDomainEvent({ event_id: this.makeId(), path_id: progress.book_id,
         session_id: outline.sessionId, turn_id: outline.turnId, event_type: "OutlineCommitted", created_at: now,
         payload: { version: progress.version + 1, abandoned_interaction_ids: abandoned } });
+      return saved;
     });
     if (outline) this.reviewChanged?.(false);
+    return committed;
   }
 
   private clearPreviews(pathId: string) {
@@ -511,7 +620,7 @@ export class MasterySessionService {
     try {
       return await this.turns.exclusively(pathId, sessionId, (signal) => {
         this.publish(pathId);
-        return action(signal);
+        return this.restoreGate.writeLearningPath(pathId, () => action(signal));
       }, blocked);
     } finally {
       this.publish(pathId);
@@ -529,21 +638,39 @@ export class MasterySessionService {
     const receipt = mode === "outline" ? undefined : await this.study.pregrade(scope);
     if (receipt) this.publish(pathId);
     const challengeId = turn.user.metadata?.mastery_challenge;
-    const challenge = typeof challengeId === "string" ? projectStudyCard(await this.study.requireCard(scope, challengeId)) : undefined;
+    const challengeRow = typeof challengeId === "string" ? await this.study.requireCard(scope, challengeId) : undefined;
+    const challenge = challengeRow && projectStudyCard(challengeRow);
     const handoffModuleId = turn.user.metadata?.mastery_module_id;
-    const status = async () => {
+    const focusObjectiveId = practiceFocus(await this.store.listMessages(session.session_id)) ??
+      receipt?.knowledge_point_id ?? challengeRow?.question.knowledge_point_id;
+    const knowledge = this.knowledge;
+    const path = await this.requirePath(pathId);
+    const ids = [...new Set(path.topic_sources?.flatMap(source => source.kind === "knowledge_base" && source.binding_id ? [source.binding_id] : []) ?? [])];
+    const scopes = knowledge ? (await Promise.all(ids.map(id => knowledge.authorize(id))))
+      .flatMap(result => hasKnowledgeValue(result) ? [result.value] : []) : [];
+    const first = scopes[0];
+    const knowledgeTools = first && knowledge && registerKnowledgeTools(runtime, knowledge, first,
+      { bindingId: first.binding.binding_id, mode: "kb_assisted" }, turn.turnId, this.clock, (query, binding) =>
+        this.getMemory().recordQuery({ surface: "kb", query, bindingId: binding.binding_id,
+          connectionId: binding.connection_id, sessionId: session.session_id, turnId: turn.turnId }).catch(() => {}), scopes.slice(1));
+    const status = async (currentObjectiveId = focusObjectiveId) => {
       const progress = await this.requirePath(pathId);
       const now = this.clock.nowSeconds();
       const open = await this.store.getOpenInteraction(pathId);
-      const snapshot = masteryStatus(progress, mode, now, open, session.session_id);
+      const snapshot = masteryStatus(progress, mode, now, open, session.session_id, { focusObjectiveId: currentObjectiveId,
+        availableBindings: new Set((await Promise.all(scopes.map(async scope =>
+          await knowledge!.current(scope) ? scope.binding.binding_id : undefined))).filter(id => id !== undefined)) });
       const current = [...this.previews].reverse().find(([, preview]) =>
         preview.session_id === session.session_id && preview.path_id === pathId &&
         preview.expires_at > now && preview.base_revision === progress.version && preview.before_digest === stateDigest(progress));
       return current ? { ...snapshot, outline_preview: { preview_id: current[0],
         base_revision: current[1].base_revision, expires_at: current[1].expires_at } } : snapshot;
     };
+    const context = await this.bounded.build(session.session_id, turn.user.message_id, config, turn.signal,
+      active => this.publishActivity(session.session_id, active ? "compress_history" : null));
     const allowedTools = registerMasteryTools(runtime, {
-      pathId, sessionId: session.session_id, mode: () => mode, status,
+      readArchive: context.readArchive,
+      pathId, sessionId: session.session_id, mode: () => mode, status, userText: turn.user.content,
       switchMode: async (next) => {
         await this.persistMode(await this.requireSession(pathId, session.session_id), next);
         mode = next;
@@ -554,17 +681,35 @@ export class MasterySessionService {
       study: { cards: this.study, scope },
     });
     const snapshot = await status();
+    const style = await resolveTurnPersona(this.store, turn.user);
+    const preferences = buildTeachingPreferencesInstruction("mastery",
+      await new LearnerPreferencesService(this.store).read(), snapshot.learner_profile, style.persona, false,
+      await new LearnerAccountProfileService(this.store).read());
+    const selectedActivity = turn.user.metadata?.mastery_teaching_activity;
     const handoffModule = snapshot.map.modules.find(({ id }) => id === handoffModuleId);
     const activeTools = new Map<string, string>();
-    return { runtime, allowedTools, measure: true, options: {
+    return { runtime, allowedTools: [...allowedTools, ...knowledgeTools?.allowedTools ?? []], history: context.history, measure: true,
+      finalizeTurn: knowledgeTools?.finalizeTurn,
+      auditMetadata: () => {
+        const sources = knowledgeTools?.auditMetadata();
+        if (sources || style.missingOriginal) return { ...sources, ...(style.missingOriginal && { persona_fallback: true }) };
+      }, options: {
       mode, pathId, instructions: masteryInstructions(mode, {
         ...snapshot, ...(receipt && { pending_interaction: receipt }),
         ...(challenge && { challenged_interaction: challenge }),
-      }, assistantName) + (receipt ? "\n\n学习者刚提交了作答。以上题卡数据为引擎的批改结果。先回复已有结果，无需再次批改。若 grading_failed 为真，请说明批改未完成并请其点重试。" : "")
+        ...(snapshot.teaching_suggestion && JSON.stringify(selectedActivity) === JSON.stringify(snapshot.teaching_suggestion)
+          ? { selected_teaching_activity: snapshot.teaching_suggestion } : {}),
+        ...(mode === "study" && turn.user.metadata?.mastery_continue_objective === true &&
+          { continue_original_objective: true }),
+      }, assistantName) + (preferences ? "\n\n" + preferences : "")
+        + (receipt ? "\n\n学习者刚提交了作答。以上题卡数据为引擎的批改结果。先回复已有结果，无需再次批改。若 grading_failed 为真，请说明批改未完成并请其点重试。" : "")
         + (challenge ? "\n\n学习者要求复核上述题卡。先核实问题与判定依据，确认确有题目或答案错误时再使用 mastery_repair_question。" : "")
+        + (knowledgeTools ? "\n\n" + knowledgeTools.instructions + "\n外部资料只作为教学参考，不得作为学习者作答或掌握评估证据。" : "")
+        + masterySummaryInstructions(context.summary)
         + (handoffModule ? `\n\n这次会话由学习者从问答打开，所选模块：${JSON.stringify({ id: handoffModule.id, name: handoffModule.name })}。` : ""),
       maxTurns: 8,
     }, toolSettled: () => this.publish(pathId), onToolActivity: (activity) => {
+      knowledgeTools?.onToolActivity(activity);
       if (!activity) activeTools.clear();
       else if (activity.phase === "started") activeTools.set(activity.callId, activity.toolName);
       else activeTools.delete(activity.callId);

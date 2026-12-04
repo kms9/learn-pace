@@ -215,3 +215,25 @@ it("reserves document budgets before concurrent reads and accepts handles only f
   }
   expect(ledger.reserve(documents[4]!)).toBeUndefined();
 });
+
+it("保留普通问答中的知识库搜索 Trace，并隔离小老师继承的搜索", async () => {
+  const h = await setup();
+  const search = (query: string) => [
+    () => completion([toolCall("knowledge_search", { query })], "tool_calls"),
+    () => completion([text("没有找到相关资料。")]),
+  ];
+  h.modelRounds.push(...search("分数约分"));
+  const reply = await h.chat.sendNew("查找约分资料", [], { knowledge: { ...choice, mode: "kb_assisted" } });
+  const { service: memory } = h.app.createMemoryServices(clock);
+  expect((await memory.recall.recentQueries(7, 10, "kb"))).toMatchObject([
+    { query: "分数约分", sessionId: reply.session_id },
+  ]);
+  const thread = await h.chat.createThread(reply.session_id, reply.message_id, {
+    text: reply.content, start: 0, end: reply.content.length,
+  });
+  h.modelRounds.push(...search("小老师中的关键词"));
+  await h.chat.send(thread.thread_id, "再搜索一遍");
+  expect(h.wire.filter(({ path }) => path === "search_knowledge")).toHaveLength(2);
+  expect(await memory.recall.recentQueries(7, 10, "kb")).toHaveLength(1);
+  expect(await memory.recall.recentQueries(7, 10, "chat")).toHaveLength(1);
+});

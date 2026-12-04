@@ -1,8 +1,8 @@
 import { MasterySessionError, RestoreGateError, type TopicMaterial } from "@learn-pace/app-host";
-import type { StoredKnowledgeCard, StoredMessage, StoredSession } from "@learn-pace/infra";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import type { StoredSourceBinding, StoredKnowledgeCard, StoredMessage, StoredSession } from "@learn-pace/infra";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { Action, Card, LoadingCard, ModelSetup, Page, RetryCard, styles } from "../../src/components/Shell";
 import { ChatSearch } from "../../src/components/chat-controls";
@@ -16,7 +16,7 @@ export default function NewMasteryTopic() {
   const { sourceSessionId, sourceMessageId, sourceExcerpt } = useLocalSearchParams<{
     sourceSessionId?: string; sourceMessageId?: string; sourceExcerpt?: string;
   }>();
-  const { mastery, knowledgeCards, snapshot } = useApp();
+  const { mastery, knowledge, knowledgeCards, snapshot } = useApp();
   const router = useRouter();
   const headerHeight = useHeaderHeight();
   const [step, setStep] = useState(1);
@@ -29,6 +29,16 @@ export default function NewMasteryTopic() {
     }] : []);
   const [sessions, setSessions] = useState<StoredSession[]>();
   const [cards, setCards] = useState<StoredKnowledgeCard[]>();
+  const [bindings, setBindings] = useState<StoredSourceBinding[]>();
+  const [libraryError, setLibraryError] = useState(false);
+  useFocusEffect(useCallback(() => {
+    if (step !== 2) return;
+    let active = true;
+    void knowledge.listAvailableBindings().then(items => {
+      if (active) { setBindings(items); setLibraryError(false); }
+    }).catch(() => { if (active) setLibraryError(true); });
+    return () => { active = false; };
+  }, [knowledge, step]));
   const [cardsError, setCardsError] = useState(false);
   const [cardsAttempt, setCardsAttempt] = useState(0);
   const [query, setQuery] = useState("");
@@ -157,6 +167,22 @@ export default function NewMasteryTopic() {
           <Action label="移除资料" onPress={() => setMaterials((items) => items.filter((item) => item.key !== key))} secondary />
         </View>)}
       </Card>}
+      <Card title="外部知识库">
+        {bindings?.map(binding => {
+          const key = "kb-" + binding.binding_id;
+          const checked = materials.some(item => item.key === key);
+          return <Pressable key={key} accessibilityRole="checkbox" accessibilityLabel={binding.name}
+            accessibilityState={{ checked }} style={local.material}
+            onPress={() => select(key, binding.name, { kind: "knowledge_base", bindingId: binding.binding_id })}>
+            <Text style={styles.heading}>{binding.name}</Text>
+            <Text style={local.link}>{checked ? "已选择" : "选择知识库"}</Text>
+          </Pressable>;
+        })}
+        {(!bindings?.length || libraryError) && <>
+          <Text style={styles.body}>{libraryError ? "无法读取已连接的知识库。" : "可以连接只读知识库，也可以直接创建目标。"}</Text>
+          <Action label="知识库管理" secondary onPress={() => router.push("/settings/knowledge")} />
+        </>}
+      </Card>
       <Card title="从知识卡选择">
         {cardsError ? <RetryCard message="无法读取知识卡"
           retry={() => { setCardsError(false); setCardsAttempt((value) => value + 1); }} />

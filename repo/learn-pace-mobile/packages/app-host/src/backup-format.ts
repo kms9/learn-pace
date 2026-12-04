@@ -1,9 +1,14 @@
-import { databaseSchemaVersion, type DatabaseSnapshot, type StoredSkillRevision } from "@learn-pace/infra";
+import { databaseSchemaVersion, type DatabaseSnapshot, type SessionWrite, type StoredSkillRevision } from "@learn-pace/infra";
+import { validKnowledgeProvenances } from "./extensions/knowledge/provenance.js";
+import { accountProfileKey, accountDraftKey } from "./learner-account-profile.js";
+import { parseAccountProfile, masteryArchiveId, parseMasterySummary, isMemorySettingsInput, isMemorySurface, isMemoryUlid, memorySettingsKey, parseMemoryDocKey, splitMemoryRef } from "@learn-pace/domain";
+import { learnerPreferencesSetting, parseTeachingPreferences } from "./learner-preferences.js";
 import { readRegistryLocator, registrySkillUrl, validRegistryVersion } from "./extensions/skills/registry-origin.js";
 import { decodeModelRecord, isCredentialRef, modelSetting, retiredCredentialSetting } from "./model-settings.js";
 import { checkedSkillPath, maxSkillLibraryBytes, skillNamePattern, skillRevisionPattern, validateSkillPackage } from "./extensions/skills/package-validator.js";
 import { decodeSkillFiles, readSkillDeclarations, readSkillManifest } from "./extensions/skills/package-storage.js";
 import { imaRetiredCredentialSetting, isImaCredentialRef } from "./extensions/knowledge/ima-credentials.js";
+import { isCustomPersonaId, validPersonaFields } from "./personas.js";
 
 export const maxBackupBytes = 20 * 1024 * 1024;
 
@@ -13,7 +18,8 @@ export interface BackupManifest {
   schema_version: number;
   exported_at: number;
   counts: { paths: number; sessions: number; messages: number; threads: number; interactions: number; evidence: number; knowledge_cards: number;
-    skills: number; skill_revisions: number; skill_bindings: number; provider_connections: number; source_bindings: number };
+    skills: number; skill_revisions: number; skill_bindings: number; provider_connections: number; source_bindings: number;
+    personas: number } & Record<MemoryTable, number>;
   includes_credentials: false;
 }
 
@@ -36,7 +42,11 @@ export function backupCounts(payload: DatabaseSnapshot): BackupManifest["counts"
     evidence: payload.learning_progress.reduce((count, row) => count + row.progress.learning_evidence.length, 0),
     knowledge_cards: payload.knowledge_cards.filter(({ deleted_at }) => deleted_at === null).length,
     skills: payload.skills.length, skill_revisions: payload.skill_revisions.length, skill_bindings: payload.skill_bindings.length,
-    provider_connections: payload.provider_connections.length, source_bindings: payload.source_bindings.length };
+    provider_connections: payload.provider_connections.length, source_bindings: payload.source_bindings.length,
+    personas: payload.personas.length,
+    memory_docs: payload.memory_docs.length, memory_meta: payload.memory_meta.length,
+    memory_snapshots: payload.memory_snapshots.length, memory_snapshot_changes: payload.memory_snapshot_changes.length,
+    memory_traces: payload.memory_traces.length };
 }
 
 export function canonicalJson(value: unknown): string {
@@ -69,6 +79,14 @@ const strings = (row: Row, keys: string[]) => keys.every((key) => isText(row[key
 const numbers = (row: Row, keys: string[]) => keys.every((key) => finite(row[key]));
 const objects = (value: unknown, check: (row: Row) => boolean = () => true) =>
   Array.isArray(value) && value.every((item: unknown) => isRow(item) && check(item));
+const memoryTables = ["memory_docs", "memory_meta", "memory_snapshots", "memory_snapshot_changes", "memory_traces"] as const;
+type MemoryTable = (typeof memoryTables)[number];
+
+function readSettingJson(value: unknown): unknown {
+  if (!isText(value)) return undefined;
+  try { return JSON.parse(value); }
+  catch { return undefined; }
+}
 
 function question(value: unknown): boolean {
   return isRow(value) && strings(value, ["question_id", "knowledge_point_id", "prompt", "question_type", "expected_answer"]) &&
@@ -91,12 +109,18 @@ function learningProgress(value: unknown): value is Row {
     [value.mastery_levels, value.qualitative_mastery, value.knowledge_types, value.repetition_states,
       value.learner_mastery_overrides, value.deferred_objectives, value.explained_objectives, value.assessment_evidence].every(isRow) &&
     (value.pending_question === null || question(value.pending_question)) &&
-    (value.topic_sources === undefined || objects(value.topic_sources, (source) => strings(source, ["id", "label", "excerpt", "kind"])));
+    (value.topic_sources === undefined || objects(value.topic_sources, (source) => strings(source, ["id", "label", "excerpt", "kind"]) && (source.kind !== "knowledge_base" ||
+      (source.provider === "ima" && finite(source.created_at) && isText(source.binding_id) && !!source.binding_id &&
+        Object.keys(source).every(key => ["id", "kind", "label", "excerpt", "created_at", "binding_id", "provider"].includes(key))))));
 }
 
-function validSetting({ name, value }: Row): boolean {
+function validSetting({ name, value }: Row, schema: number): boolean {
   if (!isText(name) || !isText(value) || name === retiredCredentialSetting || name === imaRetiredCredentialSetting ||
       isCredentialRef(name) || isImaCredentialRef(name)) return false;
+  if (name === learnerPreferencesSetting) return parseTeachingPreferences(value) !== undefined;
+  if (name === memorySettingsKey && schema >= 11) return isMemorySettingsInput(readSettingJson(value));
+  if (name === accountDraftKey) return false;
+  if (name === accountProfileKey) return typeof value === "string" && !!parseAccountProfile(value);
   if (name !== modelSetting) return true;
   try {
     const model: unknown = JSON.parse(value);
@@ -119,9 +143,17 @@ function records(value: unknown, id: (row: Row) => unknown, valid: (row: Row) =>
   });
 }
 
-type LaterTable = "knowledge_cards" | "skills" | "skill_revisions" | "skill_bindings" | "provider_connections" | "source_bindings";
-type SnapshotInput = Omit<DatabaseSnapshot, LaterTable> & Partial<Pick<DatabaseSnapshot, LaterTable>>;
-const tableCounts: Record<number, number> = { 5: 7, 6: 8, 7: 11, 8: 13, 9: 13 };
+type LaterTable = "knowledge_cards" | "skills" | "skill_revisions" | "skill_bindings" | "provider_connections" | "source_bindings" | "personas" | MemoryTable;
+type SnapshotInput = Omit<DatabaseSnapshot, LaterTable | "sessions"> & Partial<Pick<DatabaseSnapshot, LaterTable>> &
+  { sessions: SessionWrite[] };
+const tableCounts: Record<number, number> = { 5: 7, 6: 8, 7: 11, 8: 13, 9: 13, 10: 14, 11: 19, 12: 19 };
+
+function validSessionSummary(row: Row, schema: number): boolean {
+  if (schema < 12) return !Object.hasOwn(row, "compressed_summary") && !Object.hasOwn(row, "summary_up_to_msg_id");
+  if (row.compressed_summary === null && row.summary_up_to_msg_id === null) return true;
+  if (row.kind !== "mastery" || typeof row.compressed_summary !== "string" || typeof row.summary_up_to_msg_id !== "string") return false;
+  return parseMasterySummary(row.compressed_summary)?.covered_archive_ids.at(-1) === masteryArchiveId(row.summary_up_to_msg_id);
+}
 
 function validPayload(value: unknown, schema: number): value is SnapshotInput {
   if (!isRow(value) || Object.keys(value).length !== tableCounts[schema]) return false;
@@ -133,20 +165,29 @@ function validPayload(value: unknown, schema: number): value is SnapshotInput {
     [card.path_id, card.source_session_id, card.source_message_id, card.source_interaction_id].every(nullableText))) return false;
   if (schema >= 7 && !validSkillRows(value, schema)) return false;
   if (schema >= 8 && !validKnowledgeRows(value)) return false;
+  if (schema < 10 ? Object.hasOwn(value, "personas") :
+    !records(value.personas, (row) => row.persona_id, (row) => Object.keys(row).length === 6 &&
+      isCustomPersonaId(row.persona_id) && validPersonaFields(row) && numbers(row, ["created_at", "updated_at"]))) return false;
+  if (schema < 11 ? memoryTables.some((table) => Object.hasOwn(value, table)) : !validMemoryRows(value)) return false;
   const submissions = new Set<string>();
-  return records(value.settings, (row) => row.name, validSetting) &&
+  return records(value.settings, (row) => row.name, (row) => validSetting(row, schema)) &&
     records(value.learning_progress, (row) => (row.progress as Row).book_id, (row) =>
       allowed(row.status, ["draft", "active", "completed", "archived"]) && learningProgress(row.progress)) &&
     records(value.sessions, (row) => row.session_id, (row) => strings(row, ["kind", "title"]) &&
       [row.path_id, row.model_id].every(nullableText) && allowed(row.mode, [null, "outline", "study", "review"]) &&
-      numbers(row, ["created_at", "updated_at"])) &&
+      numbers(row, ["created_at", "updated_at"]) && validSessionSummary(row, schema) &&
+      (schema < 10 ? !Object.hasOwn(row, "persona_id") : row.persona_id === undefined || nullableText(row.persona_id))) &&
     records(value.messages, (row) => row.message_id, (row) => strings(row, ["session_id", "role", "content", "status"]) &&
-      nullableText(row.turn_id) && (row.metadata === null || isRow(row.metadata)) && finite(row.created_at)) &&
+      nullableText(row.turn_id) && (row.metadata === null || (isRow(row.metadata) &&
+        (row.metadata.knowledge_provenances === undefined || validKnowledgeProvenances(row.metadata.knowledge_provenances)) &&
+        (!Array.isArray(row.metadata.quotes) || row.metadata.quotes.every(quote => !isRow(quote) || quote.provenances === undefined ||
+          validKnowledgeProvenances(quote.provenances))))) && finite(row.created_at)) &&
     records(value.session_threads, (row) => row.thread_id, (row) => strings(row, ["parent_session_id", "source_message_id", "selected_text", "title"]) &&
       numbers(row, ["created_at", "updated_at"]) && [row.selection_start, row.selection_end, row.detached_at].every((value) => value === null || finite(value))) &&
     records(value.interactions, (row) => row.interaction_id, (row) => {
       if (!strings(row, ["path_id", "session_id", "turn_id"]) || !allowed(row.status, ["awaiting_input", "answered", "graded", "abandoned"]) ||
           !finite(row.updated_at) || !nullableText(row.raw_answer) || !question(row.question) ||
+          (row.draft_answers !== undefined && (!isRow(row.draft_answers) || !Object.values(row.draft_answers).every(isText))) ||
           (row.grade !== undefined && (!isRow(row.grade) || !isRow(row.grade.questions)))) return false;
       if (row.submission_id === null) return true;
       if (!isText(row.submission_id) || submissions.has(row.submission_id)) return false;
@@ -155,6 +196,30 @@ function validPayload(value: unknown, schema: number): value is SnapshotInput {
     }) && records(value.domain_events, (row) => row.event_id, (row) => isText(row.path_id) && nullableText(row.session_id) &&
       nullableText(row.turn_id) && allowed(row.event_type, ["AnswerRecorded", "AssessmentCommitted", "OutlineCommitted", "AssessmentVoided", "AssessmentCorrected"]) &&
       isRow(row.payload) && finite(row.created_at));
+}
+
+function validMemoryRows(value: Row): boolean {
+  const key = (row: Row) => `${row.layer}:${row.doc_key}`;
+  const validKey = (row: Row) => Object.keys(row).length === 4 &&
+    parseMemoryDocKey(row.layer, row.doc_key) !== undefined && finite(row.updated_at);
+  const fingerprint = (item: unknown) => item === null || (isText(item) && /^[0-9a-f]{16}$/.test(item));
+  return records(value.memory_docs, key, (row) => validKey(row) && isText(row.content)) &&
+    records(value.memory_meta, key, (row) => validKey(row) && isRow(readSettingJson(row.meta_json))) &&
+    records(value.memory_snapshots, (row) => row.surface, (row) =>
+      Object.keys(row).length === 3 && isMemorySurface(row.surface) && finite(row.updated_at) &&
+      isRow(readSettingJson(row.state_json))) &&
+    records(value.memory_snapshot_changes, (row) => row.change_id, (row) =>
+      Object.keys(row).length === 8 && isMemorySurface(row.surface) && strings(row, ["entity_id", "label"]) &&
+      allowed(row.kind, ["added", "modified", "removed"]) && finite(row.created_at) &&
+      fingerprint(row.prev_fingerprint) && fingerprint(row.new_fingerprint)) &&
+    records(value.memory_traces, (row) => row.trace_id, (row) => {
+      if (Object.keys(row).length !== 7 || !isText(row.trace_id) || !finite(row.created_at) ||
+          !nullableText(row.session_id) || !nullableText(row.turn_id) ||
+          !isRow(readSettingJson(row.payload_json))) return false;
+      const { surface, entityId } = splitMemoryRef(row.trace_id);
+      return surface === row.surface && isMemoryUlid(entityId) &&
+        (surface === "chat" ? allowed(row.kind, ["query", "preference_stated"]) : surface === "kb" && row.kind === "query");
+    });
 }
 
 function validKnowledgeRows(value: Row): boolean {
@@ -252,8 +317,9 @@ export async function readBackup(raw: string, sha256: BackupDigest): Promise<Bac
   }
   const { manifest, payload, integrity } = envelope;
   if (manifest.format_version !== 1 && manifest.format_version !== 2) throw new BackupError("此备份格式版本暂不受支持。");
-  if (manifest.format_version === 1 ? manifest.schema_version !== 5 && manifest.schema_version !== 6
-    : manifest.schema_version !== 7 && manifest.schema_version !== 8 && manifest.schema_version !== databaseSchemaVersion) {
+  const schema = manifest.schema_version;
+  if (typeof schema !== "number" || !Object.hasOwn(tableCounts, schema) || schema > databaseSchemaVersion ||
+      (manifest.format_version === 1 ? schema > 6 : schema < 7)) {
     throw new BackupError("此备份的数据库版本与当前应用不兼容。");
   }
   if (integrity.algorithm !== "sha256" || !isText(integrity.digest) || !/^[0-9a-f]{64}$/i.test(integrity.digest)) {
@@ -263,21 +329,30 @@ export async function readBackup(raw: string, sha256: BackupDigest): Promise<Bac
   try { digest = await sha256(canonicalJson({ manifest, payload })); }
   catch { throw new BackupError("无法校验备份文件的完整性。"); }
   if (digest.toLowerCase() !== integrity.digest.toLowerCase()) throw new BackupError("备份完整性校验失败，文件内容可能已损坏或被修改。");
-  const schema = manifest.schema_version as number;
   if (manifest.includes_credentials !== false || !isText(manifest.app_version) || !manifest.app_version ||
       typeof manifest.exported_at !== "number" || !(manifest.exported_at >= 0 && manifest.exported_at <= 8.64e12) ||
       !validPayload(payload, schema)) {
     throw new BackupError("备份清单或数据结构无效。");
   }
   const normalized: DatabaseSnapshot = { ...payload, knowledge_cards: payload.knowledge_cards ?? [],
+    settings: schema < 11 ? payload.settings.filter(({ name }) => name !== memorySettingsKey) : payload.settings,
+    sessions: payload.sessions.map((session) => ({ ...session, persona_id: session.persona_id ?? null,
+      compressed_summary: session.compressed_summary ?? null, summary_up_to_msg_id: session.summary_up_to_msg_id ?? null })),
+    personas: payload.personas ?? [],
     skills: payload.skills ?? [], skill_revisions: payload.skill_revisions ?? [], skill_bindings: payload.skill_bindings ?? [],
-    provider_connections: payload.provider_connections ?? [], source_bindings: payload.source_bindings ?? [] };
+    provider_connections: payload.provider_connections ?? [], source_bindings: payload.source_bindings ?? [],
+    memory_docs: payload.memory_docs ?? [], memory_meta: payload.memory_meta ?? [],
+    memory_snapshots: payload.memory_snapshots ?? [], memory_snapshot_changes: payload.memory_snapshot_changes ?? [],
+    memory_traces: payload.memory_traces ?? [] };
   if (manifest.format_version === 2) await validateSkillLibrary(normalized);
   const counts = backupCounts(normalized);
-  const { provider_connections: _connections, source_bindings: _sources, ...v7Counts } = counts;
+  const { memory_docs: _docs, memory_meta: _meta, memory_snapshots: _snapshots,
+    memory_snapshot_changes: _changes, memory_traces: _traces, ...v10Counts } = counts;
+  const { personas: _personas, ...v9Counts } = v10Counts;
+  const { provider_connections: _connections, source_bindings: _sources, ...v7Counts } = v9Counts;
   const { skills: _skills, skill_revisions: _revisions, skill_bindings: _bindings, knowledge_cards: knowledgeCards, ...legacyCounts } = v7Counts;
   const expected = schema === 5 ? legacyCounts : schema === 6 ? { ...legacyCounts, knowledge_cards: knowledgeCards } :
-    schema === 7 ? v7Counts : counts;
+    schema === 7 ? v7Counts : schema < 10 ? v9Counts : schema === 10 ? v10Counts : counts;
   if (canonicalJson(manifest.counts) !== canonicalJson(expected)) {
     throw new BackupError("备份清单或数据结构无效。");
   }

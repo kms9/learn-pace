@@ -46,21 +46,25 @@ export class SourceLedger {
 
   constructor(private readonly binding: StoredSourceBinding, private readonly turnId: string, private readonly now: () => number) {}
 
-  issue(document: KnowledgeDocument): string {
-    const existing = this.handlesByMedia.get(document.mediaId);
+  issue(document: KnowledgeDocument, binding = this.binding): string {
+    const key = JSON.stringify([binding.binding_id, document.mediaId]);
+    const existing = this.handlesByMedia.get(key);
     if (existing) return existing;
     const handleId = this.turnId + ":document:" + (this.handles.size + 1);
-    this.handles.set(handleId, { bindingId: this.binding.binding_id, remoteKbId: this.binding.remote_kb_id, document });
-    this.handlesByMedia.set(document.mediaId, handleId);
+    this.handles.set(handleId, { bindingId: binding.binding_id, remoteKbId: binding.remote_kb_id, document });
+    this.handlesByMedia.set(key, handleId);
     return handleId;
   }
 
   handle(handleId: string): VerifiedSourceHandle | undefined { return this.handles.get(handleId); }
-  evidence(mediaId: string): KnowledgeCitation | undefined { return this.byMedia.get(mediaId); }
+  evidence(handle: VerifiedSourceHandle): KnowledgeCitation | undefined {
+    return this.byMedia.get(JSON.stringify([handle.bindingId, handle.document.mediaId]));
+  }
+  usedBindings(): Set<string> { return new Set([...this.citations.values()].map(citation => citation.bindingId)); }
   hasEvidence(): boolean { return this.citations.size > 0; }
 
   reserve(handle: VerifiedSourceHandle, readOriginal = false) {
-    const mediaId = handle.document.mediaId;
+    const mediaId = JSON.stringify([handle.bindingId, handle.document.mediaId]);
     const evidence = this.byMedia.get(mediaId);
     if (this.pending.has(mediaId) || (evidence && (!readOriginal || evidence.sourceType !== "highlight")) || this.remaining <= 0 ||
         (!this.admitted.has(mediaId) && this.admitted.size >= maxDocuments)) return;
@@ -78,7 +82,7 @@ export class SourceLedger {
         used = Array.from(text).length;
         const sourceId = "S" + (this.citations.size + 1);
         const citation = {
-          sourceId, bindingId: handle.bindingId, remoteKbId: handle.remoteKbId, mediaId,
+          sourceId, bindingId: handle.bindingId, remoteKbId: handle.remoteKbId, mediaId: handle.document.mediaId,
           title: redactDownloadUrls(handle.document.title), sourceType, retrievedAt: this.now(),
           contentSha256: bytesToHex(sha256(new TextEncoder().encode(text))), excerpt: limitText(text, 1_500),
         };

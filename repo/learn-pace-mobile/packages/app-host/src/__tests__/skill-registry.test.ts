@@ -167,7 +167,7 @@ it("preserves marketplace provenance across backup restore and rejects falsified
   const runtime = { makeId: () => "registry-backup" };
   const source = new AppBootstrapService(store, new MemorySecretStore(), runtime);
   const envelope = await source.createBackupRestoreService("0.1.0", async (value) => digest(value), clock).exportBackup();
-  expect(envelope.manifest.schema_version).toBe(9);
+  expect(envelope.manifest.schema_version).toBe(12);
   const target = harness();
   const backup = new AppBootstrapService(target.store, new MemorySecretStore(), runtime)
     .createBackupRestoreService("0.1.0", async (value) => digest(value), clock);

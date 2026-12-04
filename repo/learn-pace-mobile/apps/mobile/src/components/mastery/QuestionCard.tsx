@@ -20,10 +20,11 @@ export type AnswerControls = {
   canSubmit: boolean;
 };
 
-export function QuestionCard({ card, disabled, submitting, submit, retry, skip, challenge, onAnswerControls }: {
+export function QuestionCard({ card, disabled, submitting, saveDraft, submit, retry, skip, challenge, onAnswerControls }: {
   card: StudyCard;
   disabled: boolean;
   submitting: boolean;
+  saveDraft: (answers: Answers) => Promise<void>;
   submit: (answers: Answers, submissionId: string) => void;
   retry: () => void;
   skip: () => void;
@@ -32,6 +33,8 @@ export function QuestionCard({ card, disabled, submitting, submit, retry, skip, 
 }) {
   const { knowledgeCards } = useApp();
   const [edits, setEdits] = useState<Answers>({});
+  const latestEdits = useRef(edits);
+  const [draftSaveFailed, setDraftSaveFailed] = useState(false);
   const [free, setFree] = useState<Record<string, boolean>>({});
   const [focused, setFocused] = useState<string>();
   const inputs = useRef(new Map<string, AnswerInput>());
@@ -86,7 +89,13 @@ export function QuestionCard({ card, disabled, submitting, submit, retry, skip, 
 
   function change(id: string, answer: string) {
     if (draft[id] !== answer) submission.current = null;
-    setEdits((current) => ({ ...current, [id]: answer }));
+    const updated = { ...latestEdits.current, [id]: answer };
+    latestEdits.current = updated;
+    setEdits(updated);
+    void saveDraft(updated).then(
+      () => { if (latestEdits.current === updated) setDraftSaveFailed(false); },
+      () => { if (latestEdits.current === updated) setDraftSaveFailed(true); },
+    );
   }
 
   return <View style={[local.card, { borderColor: border }]} testID="mastery-question-card">
@@ -113,6 +122,8 @@ export function QuestionCard({ card, disabled, submitting, submit, retry, skip, 
           <SaveKnowledgeCardAction save={() => knowledgeCards.saveMasteryExplanation(card.interaction_id, id)} />}
       </View>;
     })}
+    {card.status === "awaiting_input" && draftSaveFailed &&
+      <Text accessibilityRole="alert" style={styles.body}>草稿保存失败，编辑答案可重试。</Text>}
     {card.status === "awaiting_input" && <View style={local.actions}>
       <ChatAction label="跳过" disabled={!editable} onPress={skip} />
       <ChatAction label={submitLabel} primary disabled={!canSubmit} onPress={submitDraft} />

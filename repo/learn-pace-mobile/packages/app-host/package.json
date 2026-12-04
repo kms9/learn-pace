@@ -7,6 +7,8 @@
   "types": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "smoke:mastery-knowledge": "node --env-file=../../.env --import tsx scripts/smoke-mastery-knowledge.ts",
+    "smoke:memory": "node --env-file=../../.env --import tsx scripts/smoke-memory.ts",
     "smoke:skills": "node --env-file=../../.env --import tsx scripts/smoke-skill-discovery.ts"
   },
   "dependencies": {

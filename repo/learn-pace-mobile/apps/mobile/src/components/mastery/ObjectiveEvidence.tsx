@@ -1,11 +1,13 @@
-import type { MasterySessionService } from "@learn-pace/app-host";
+import { defaultLearnerProfile, profileTextFields, type LearnerProfileFields, type LearnerProfilePatch,
+  type MasterySessionService } from "@learn-pace/app-host";
 import type { LearnerProfile } from "@learn-pace/domain";
-import { useState } from "react";
+import { VersionConflictError } from "@learn-pace/infra";
+import { useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { colors, spacing } from "../../theme";
 import { ChatAction, ChatSheet } from "../chat-controls";
 import { MessageContent } from "../MessageContent";
-import { Card, styles } from "../Shell";
+import { Action, Card, styles } from "../Shell";
 
 export type Evidence = Awaited<ReturnType<MasterySessionService["objectiveEvidence"]>>;
 const types = { memory: "记忆", concept: "概念", procedure: "程序", design: "设计" };
@@ -15,8 +17,9 @@ const errors = { structural: "结构", deviation: "偏差", application: "应用
 const errorStates = { active: "待纠正", retrying: "重试中", review: "复习中", graduated: "已结业" };
 const percent = (value: number) => Math.round(value * 100) + "%";
 
-export function ObjectiveEvidence({ evidence, loadingError, close, busy, setMastery }: {
+export function ObjectiveEvidence({ evidence, selectedEvidenceId, loadingError, close, busy, setMastery }: {
   evidence?: Evidence;
+  selectedEvidenceId?: string;
   loadingError?: string;
   close: () => void;
   busy: boolean;
@@ -31,6 +34,13 @@ export function ObjectiveEvidence({ evidence, loadingError, close, busy, setMast
     <ScrollView style={local.scroll} contentContainerStyle={local.body} keyboardShouldPersistTaps="handled">
       {!evidence && !loadingError && <Text style={styles.body}>正在读取证据…</Text>}
       {evidence && <>
+        {evidence.selected ? <Card title="补练依据">
+          <Text style={styles.heading}>{evidence.selected.assessment_type === "qualitative" ? "定性评估" : "题卡作答"} · {grades[evidence.selected.result]}</Text>
+          <Text style={styles.body}>{new Date(evidence.selected.timestamp * 1_000).toLocaleString("zh-CN")}</Text>
+          <Text selectable style={styles.body}>{evidence.selected.learner_answer || "空答"}</Text>
+          {!!evidence.selected.feedback && <MessageContent content={evidence.selected.feedback} />}
+        </Card> : selectedEvidenceId !== undefined &&
+          <Text accessibilityRole="alert" style={local.error}>学习记录已变化，原评估已不可用。</Text>}
         <Text style={styles.body}>{types[evidence.type]} · {states[evidence.status]}
           {evidence.mastery_source === "system" ? " · 测评通过" : evidence.mastery_source === "learner" ? " · 由你确认" : ""}</Text>
         <Text style={styles.heading}>{`当前得分 ${percent(evidence.mastery)} · 门槛 ${percent(evidence.threshold)}`}</Text>
@@ -84,14 +94,93 @@ export function ObjectiveEvidence({ evidence, loadingError, close, busy, setMast
   </ChatSheet>;
 }
 
-export function LearnerProfileCard({ profile }: { profile: LearnerProfile }) {
-  const fields = [
-    ["已有基础", profile.prior_knowledge], ["目标程度", profile.target_level],
-    ["可投入时间", profile.time_budget], ["学习偏好", profile.preferences], ["备注", profile.notes],
-  ];
+const profileLabels = { prior_knowledge: "已有基础", target_level: "目标程度", time_budget: "可投入时间",
+  preferences: "学习偏好", notes: "备注" };
+const orderLabel = (value: LearnerProfileFields["teaching_strategy"]) =>
+  value === "teach_first" ? "先讲解，再检查理解" : "先探查，再安排讲解";
+
+type ProfileEditor = { base: LearnerProfileFields; draft: LearnerProfileFields; revision: number };
+
+function profileChanges({ base, draft }: ProfileEditor): LearnerProfilePatch {
+  const patch: LearnerProfilePatch = {};
+  for (const field of profileTextFields) {
+    if (draft[field] !== base[field]) patch[field] = draft[field].trim();
+  }
+  if (draft.teaching_strategy !== base.teaching_strategy) patch.teaching_strategy = draft.teaching_strategy;
+  return patch;
+}
+
+export function LearnerProfileCard({ profile, revision, save, readLatest }: {
+  profile?: LearnerProfile | null;
+  revision: number;
+  save: (patch: LearnerProfilePatch, revision: number) => Promise<void>;
+  readLatest: () => Promise<{ learnerProfile?: LearnerProfile | null; revision: number }>;
+}) {
+  const [editor, setEditor] = useState<ProfileEditor>();
+  const [conflict, setConflict] = useState<LearnerProfileFields>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const saved = { ...defaultLearnerProfile, ...profile };
+  const patch = editor ? profileChanges(editor) : {};
+
+  async function commit(current: ProfileEditor) {
+    if (saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    setError(undefined);
+    setConflict(undefined);
+    try {
+      await save(profileChanges(current), current.revision);
+      setEditor(undefined);
+    } catch (cause) {
+      if (cause instanceof VersionConflictError) {
+        try {
+          const latest = await readLatest();
+          const base = { ...defaultLearnerProfile, ...latest.learnerProfile };
+          setConflict(base);
+          setEditor({ base, revision: latest.revision, draft: { ...base, ...profileChanges(current) } });
+        } catch {
+          setError("档案已更新，无法读取新版本。草稿已保留。");
+        }
+      } else {
+        setError("无法保存学习档案，请重试。");
+      }
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+
   return <Card title="学习档案">
-    {fields.filter(([, value]) => value).map(([label, value]) => <Text key={label} style={styles.body}>{label} · {value}</Text>)}
-    <Text style={styles.body}>{profile.teaching_strategy === "teach_first" ? "先讲解，再检查理解" : "先探查，再安排讲解"}</Text>
+    {editor ? <>
+      {profileTextFields.map((field) => <View key={field} style={local.entry}>
+        <Text style={styles.heading}>{profileLabels[field]}</Text>
+        <TextInput accessibilityLabel={profileLabels[field]} value={editor.draft[field]} editable={!busy} multiline
+          style={local.input} onChangeText={(text) => setEditor({ ...editor, draft: { ...editor.draft, [field]: text } })} />
+        {!!editor.draft[field] && <ChatAction label={`清除${profileLabels[field]}`} disabled={busy}
+          onPress={() => setEditor({ ...editor, draft: { ...editor.draft, [field]: "" } })} />}
+      </View>)}
+      <Text style={styles.heading}>教学顺序 · {orderLabel(editor.draft.teaching_strategy)}</Text>
+      <ChatAction label="先讲解，再检查理解" disabled={busy}
+        onPress={() => setEditor({ ...editor, draft: { ...editor.draft, teaching_strategy: "teach_first" } })} />
+      <ChatAction label="恢复默认教学顺序" disabled={busy}
+        onPress={() => setEditor({ ...editor, draft: { ...editor.draft, teaching_strategy: "probe_first" } })} />
+      {conflict && <View style={local.entry}>
+        <Text accessibilityRole="alert" style={local.error}>档案已有新版本。草稿已保留，请核对已提交的内容再保存。</Text>
+        {profileTextFields.map((field) => <Text key={field} style={styles.body}>{profileLabels[field]} · {conflict[field] || "未填写"}</Text>)}
+        <Text style={styles.body}>教学顺序 · {orderLabel(conflict.teaching_strategy)}</Text>
+      </View>}
+      <Action label="保存档案" disabled={busy || !Object.keys(patch).length} onPress={() => { void commit(editor); }} />
+      <Action label="取消" secondary disabled={busy} onPress={() => { setEditor(undefined); setConflict(undefined); setError(undefined); }} />
+    </> : <>
+      {profile && profileTextFields.filter((field) => saved[field]).map((field) =>
+        <Text key={field} style={styles.body}>{profileLabels[field]} · {saved[field]}</Text>)}
+      <Text style={styles.body}>{profile ? orderLabel(saved.teaching_strategy) : "还没有保存学习档案。"}</Text>
+      <Action label={profile ? "编辑档案" : "填写档案"} secondary
+        onPress={() => setEditor({ base: saved, draft: saved, revision })} />
+    </>}
+    {error && <Text accessibilityRole="alert" style={local.error}>{error}</Text>}
   </Card>;
 }
 

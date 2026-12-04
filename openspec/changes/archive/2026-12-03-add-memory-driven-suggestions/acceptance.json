@@ -1,0 +1,183 @@
+{
+  "session": {
+    "session_id": "eccd3fae-9afe-4cc2-bb2c-6c588df175ce",
+    "path_id": "83271a3b-8da4-4c07-a291-ce6cfdaeb4c2",
+    "mode": "study"
+  },
+  "tri_evidence": {
+    "profile": "# 用户画像\n\n## 知识水平\n\n- 在 chat 独立练习中自报 1/2+1/3 得 2/5（分子分母分别相加）；quiz 记录显示同题单选题作答 C（1/6），正确答案为 5/6，两次均错误。 [^1], [^2] <!--m_01M8ZWE3TZ5QEX9CPD19ECDJZK-->\n\n---\n\n[^1]: chat\n[^2]: quiz\n",
+    "formal_choice": "# 测验\n\n## 错误模式\n\n- 在分数加法题 1/2+1/3 中作答 C（1/6），结果为错误。 [^1] <!--m_01M8ZWCY6G6WPW1CMASMZ4E0PF-->\n\n---\n\n[^1]: quiz:mastery:83271a3b-8da4-4c07-a291-ce6cfdaeb4c2:940ab24e-c2e3-44af-9831-60e8fd96b25a\n",
+    "explicit_preference_trace": {
+      "trace_id": "chat:01M8ZW606HA0WY1Q8PXXN536BG",
+      "session_id": "68a24e5c-5e44-48ac-9665-3009be811522",
+      "turn_id": "5a40cc85-f19c-449a-ac09-67ce795983dc"
+    },
+    "run_model_line": 38,
+    "account_verified_requests": 17,
+    "selected_slot": {
+      "model_jsonl_line": 30,
+      "slots": [
+        "profile"
+      ]
+    },
+    "read_memory": {
+      "model_jsonl_line": 32,
+      "document_titles": [
+        "# 显式偏好",
+        "# 用户画像",
+        "# 学习范围",
+        "# 近期学习"
+      ]
+    },
+    "suggestions": {
+      "model_jsonl_line": 37,
+      "fingerprint": "f2288351727b94064b6989d2761398ac61183c3bd570447bf592d72a77e9e941",
+      "items": [
+        {
+          "title": "用图形验证 1/2+1/3 为什么不是 2/5",
+          "prompt": "画图说明 1/2 加 1/3 为什么不能分子加分子、分母加分母？",
+          "source_hint": "你的两次错误（2/5 和 1/6）都源于直接相加分子分母"
+        },
+        {
+          "title": "练习找 common denominator",
+          "prompt": "1/2 和 1/3 的 common denominator 是多少？如何把它们变成 equivalent fractions？",
+          "source_hint": "你希望用英文讲解 common denominator 与 equivalent fractions"
+        },
+        {
+          "title": "检验答案的合理性",
+          "prompt": "为什么 1/2+1/3 的结果必须比 1/2 大？这能帮你排除哪些选项？",
+          "source_hint": "单选题你选了 1/6，可用估算自查答案是否合理"
+        }
+      ],
+      "messages": 14,
+      "pending": [
+        {
+          "interaction_id": "940ab24e-c2e3-44af-9831-60e8fd96b25a",
+          "status": "graded",
+          "raw_answer": "C"
+        },
+        {
+          "interaction_id": "4cd549ec-78bf-4a80-90f7-6768a7c52a74",
+          "status": "awaiting_input",
+          "raw_answer": null
+        }
+      ],
+      "review_count": 1,
+      "effective": 1,
+      "wire_before_after": 37
+    },
+    "offline": {
+      "chat": "静态示例",
+      "home": "隐藏探索建议",
+      "wifi_before": "1",
+      "data_before": "0",
+      "requests_during": 0
+    },
+    "home_sections": {
+      "continuation": {
+        "pathId": "83271a3b-8da4-4c07-a291-ce6cfdaeb4c2",
+        "sessionId": "eccd3fae-9afe-4cc2-bb2c-6c588df175ce",
+        "objectiveId": "f06fa991-2583-4774-a8e2-e885bd79725f",
+        "kind": "interaction",
+        "recordId": "4cd549ec-78bf-4a80-90f7-6768a7c52a74"
+      },
+      "attention": [],
+      "remediation": []
+    },
+    "long_history": {
+      "digest": "333bb1cb006e371e",
+      "covered": [
+        "hs-tutor-17e7b264-ec3d-4b89-b748-64e869412435",
+        "hs-tutor-1ab44866-04e3-45d9-a040-7deee764deca",
+        "hs-tutor-a97ae909-42b5-4ad1-932c-76c1f7126d80",
+        "hs-tutor-483b0c9b-f4fb-4cbd-8c47-05b640f8898a",
+        "hs-tutor-length3-a0",
+        "hs-tutor-length3-a1",
+        "hs-tutor-length3-a2",
+        "hs-tutor-length3-a3",
+        "hs-tutor-length3-a4",
+        "hs-tutor-length3-a5",
+        "hs-tutor-length3-a6",
+        "hs-tutor-length3-a7",
+        "hs-tutor-length3-a8",
+        "hs-tutor-length3-a9",
+        "hs-tutor-length3-a10",
+        "hs-tutor-length3-a11"
+      ],
+      "watermark": "length3-a11",
+      "recent_rounds": 12,
+      "first_request_line": 41,
+      "archive_result": "Maple Lantern",
+      "compression_request_line": 40,
+      "previous_sent": false
+    },
+    "revised_early_message": {
+      "digest": "feb174b9afd81824",
+      "covered": [
+        "hs-tutor-17e7b264-ec3d-4b89-b748-64e869412435",
+        "hs-tutor-1ab44866-04e3-45d9-a040-7deee764deca",
+        "hs-tutor-a97ae909-42b5-4ad1-932c-76c1f7126d80",
+        "hs-tutor-483b0c9b-f4fb-4cbd-8c47-05b640f8898a",
+        "hs-tutor-length3-a0",
+        "hs-tutor-length3-a1",
+        "hs-tutor-length3-a2",
+        "hs-tutor-length3-a3",
+        "hs-tutor-length3-a4",
+        "hs-tutor-length3-a5",
+        "hs-tutor-length3-a6",
+        "hs-tutor-length3-a7",
+        "hs-tutor-length3-a8",
+        "hs-tutor-length3-a9",
+        "hs-tutor-length3-a10",
+        "hs-tutor-length3-a11"
+      ],
+      "watermark": "length3-a11",
+      "recent_rounds": 13,
+      "first_request_line": 45,
+      "archive_result": "Copper Willow",
+      "compression_request_line": 44,
+      "previous_sent": false
+    }
+  },
+  "raw_evidence": {
+    "path": "tmp/v07-memory-acceptance-20261203",
+    "sha256": {
+      "3A-attached.png": "290a616544966570a4e2481f8e849b65ec60774eaddaab08c47de4f82060aa20",
+      "3A-device-prefs.png": "41ddeaa5570a73f8c4a186813a1559a89fa9eb45f453b246906782e94cae3f9d",
+      "3A-home-draft.png": "45b9301fb8dad2de827c76daf0954d3df88467a0c657d99c21ffee02a2898935",
+      "3A-home.png": "bcb7e187448cf9b0528a1b184141162e339672d767ee1f58d699bc872457c629",
+      "3A-memory.png": "33ffb7f0da218fa1263c2cd754a35c9fbcbb3776c224c8633bdfd259e00ea990",
+      "3A-model-actual.png": "e8a23fec28bee31ea324a8dd9c24a936aa022c180a7d6619749b8128f167d64c",
+      "3A-model.png": "755fd2726f9df14ec628d99ed898961b095ce598c79ac381d14ea17e4ea5765f",
+      "3A-offline-chat.png": "843a37c5842578ff53421114bd9d22e324f03ad9f65bfd2deec2a48019985727",
+      "3A-offline-home.png": "e64347e809f411b3b168547a69cd6dad827ce966ce222b7ac000597bdaeede1b",
+      "3A-origin-chat.png": "e47df544f29d7777cf7a7a54bc1c8a4bc88f2b32357fb30da2ebd1600d58319c",
+      "3A-origin-mastery.png": "bbb7b6c6086627863b5b0c459e374ea1f1be26cbd88805a19056890435e31d41",
+      "3A-origin-quiz.png": "81f8de352210c347cd54bbe087692b7dadb8a321e4d419c5708c1fe75e472d2c",
+      "3A-outline.png": "9fb410f4c7c184887f1319509c7d14b7316aa87da5c5c4ace5e797bbf8c18d5f",
+      "3A-pending.png": "fb143165c975c8bc2ef35938f6559df90f073ab88a2cc7bc9712eba96ae6aec5",
+      "3A-preference.png": "ab4679b270e93dc4877ea8cdddfc9a4eefae15d2d361734bd3708b7987a51dab",
+      "3A-read.png": "5bdc44558bdb29afc6e3d1599a1f6a23df70c8e3d177c6e0eca5916e6d5e3b6f",
+      "3A-starter-draft.png": "d4b406f182a12081b66afd35f5480be76d10bed3decf506fcdaf41c678e855cc",
+      "3B-edit.png": "02df4d1b21dcd1dcd364fa2c5c55afd7a592e70fc2dca37390948fca1d1d4d8f",
+      "3B-long.png": "b882b852b1fc1f46b6ac48a9d25157b0cbd38ef1bfc9667ff69bf90615c6cbce",
+      "model.jsonl": "a73aad3ad18f71cb0d0a249514ad08ab503430479b9b1ce722a732c6745446e7",
+      "phaseA.sqlite": "14f87d73bf18d0ee08efa2fe1e1106b995dd68ffd56ff060cf236be6f8980e60",
+      "phaseB-edit.sqlite": "3d4b500fcf1791168355bae329fa23098dcaaacb94dfe6565ec8ce00436a22cc",
+      "phaseB-long.sqlite": "22a3b293b627f5069235bcff91f338ff9e79219f738a6e3995ad5018831adbad",
+      "qa3-cards.json": "9ba998403d9c4cb59be93e30e7dcb3d136b373be4c4d41b5ea36bc67786c855c",
+      "qa3-edit.json": "105e0a7f8f5ef5d3521b8c50f8b45aaa13ca4e2d77385edf99a7b01522cbc260",
+      "qa3-home.json": "387f2c4b297efa0caf59549b883c40f3cdd0f504fb5994189dafdc59a88a2541",
+      "qa3-layers.json": "ecd3af02dca9597e1d891e85d72ffe992803a33de062d768b69027c73ba2cf91",
+      "qa3-long.json": "2cd8dd9e15c2e9e885916065d5242fa4b41e0e569c2f75b4382ee9683314e248",
+      "qa3-offline.json": "3368d2ea68b3738d5d16951798b87989d4d6c739b89841f394cbafcf5b06a9f4",
+      "qa3-prefs.json": "dc137f67630d4f5fb6ea03be906cf1e79a442f7db88581945e6d70e0d972a010",
+      "qa3-session.json": "c0b782870f78450835bb86db59c4ba78ab9b3136f27215b7dc80ab0d3b4216ee",
+      "qa3-starter.json": "bf7879af2e43e6069a6cdd66c931b0d0fe4159ef2da752e54716e1e36102a554",
+      "final3.log": "60a7176c4b34a0b7c95400eab3638a9e0886ac9eeb7b40f295eaafc0fd6b7d97",
+      "final3-smoke3.log": "a5e8dfcdd000c17b34802c0b4fde2a02def6733423ac239744cf3cb0c39a5a24",
+      "realB-final.log": "16d828117d420dfa2e7e26fa04ab85161c4e56a2bdaa893f0970cafa8b56afff",
+      "finalRelease.log": "f4d7cc4599cfc073c2596f0f84c0f41b788e0e201b40a4f3a18c5834dd24ac23"
+    }
+  }
+}

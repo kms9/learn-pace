@@ -1,10 +1,11 @@
-import type { LearningProgress, PathStatus } from "@learn-pace/domain";
+import type { LearningProgress, MemoryDocKey, MemorySurface, PathStatus } from "@learn-pace/domain";
 import {
   SubmissionConflictError, VersionConflictError,
   type AppStore, type DatabaseSnapshot, type PathSummaryRecord, type SecretStore, type StoredDomainEvent, type StoredInteraction,
   type KnowledgeCardFilter, type StoredKnowledgeCard, type StoredMessage, type StoredSession, type StoredThread,
   type SkillScope, type SkillScopeEntry, type StoredSkill, type StoredSkillRevision, type StoredSkillBinding,
-  type StoredProviderConnection, type StoredSourceBinding,
+  type StoredProviderConnection, type StoredSourceBinding, type StoredPersona, type SessionWrite,
+  type StoredMemoryDoc, type StoredMemoryMeta, type StoredMemorySnapshot, type StoredMemoryChange, type StoredMemoryTrace,
 } from "./index.js";
 import { searchKnowledgeCards } from "./knowledge-card-search.js";
 import { WriteQueue } from "./write-queue.js";
@@ -12,6 +13,10 @@ import { insertSnapshot } from "./snapshot.js";
 
 function byId(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function byMemoryKey(left: StoredMemoryDoc | StoredMemoryMeta, right: StoredMemoryDoc | StoredMemoryMeta): number {
+  return byId(left.layer, right.layer) || byId(left.doc_key, right.doc_key);
 }
 
 export class MemoryAppStore implements AppStore {
@@ -29,6 +34,12 @@ export class MemoryAppStore implements AppStore {
     bindings: new Map<string, StoredSkillBinding>(),
     providerConnections: new Map<string, StoredProviderConnection>(),
     sourceBindings: new Map<string, StoredSourceBinding>(),
+    personas: new Map<string, StoredPersona>(),
+    memoryDocs: new Map<string, StoredMemoryDoc>(),
+    memoryMeta: new Map<string, StoredMemoryMeta>(),
+    memorySnapshots: new Map<MemorySurface, StoredMemorySnapshot>(),
+    memoryChanges: new Map<string, StoredMemoryChange>(),
+    memoryTraces: new Map<string, StoredMemoryTrace>(),
   };
   private writes: WriteQueue | null = new WriteQueue();
 
@@ -45,9 +56,9 @@ export class MemoryAppStore implements AppStore {
   }
 
   async exportSnapshot(): Promise<DatabaseSnapshot> {
-    const read = () => {
+    const read = async () => {
       const { settings, paths, sessions, messages, threads, interactions, events, cards, skills, revisions, bindings,
-        providerConnections, sourceBindings } = this.state;
+        providerConnections, sourceBindings, personas, memoryDocs, memoryMeta, memorySnapshots } = this.state;
       return structuredClone({
         settings: [...settings].sort(([a], [b]) => byId(a, b)).map(([name, value]) => ({ name, value })),
         learning_progress: [...paths.values()].sort((a, b) => byId(a.progress.book_id, b.progress.book_id)),
@@ -62,6 +73,12 @@ export class MemoryAppStore implements AppStore {
         skill_bindings: [...bindings.values()].sort((a, b) => byId(a.skill_id, b.skill_id) || byId(a.scope, b.scope)),
         provider_connections: [...providerConnections.values()].sort((a, b) => byId(a.connection_id, b.connection_id)),
         source_bindings: [...sourceBindings.values()].sort((a, b) => byId(a.binding_id, b.binding_id)),
+        personas: [...personas.values()].sort((a, b) => byId(a.persona_id, b.persona_id)),
+        memory_docs: [...memoryDocs.values()].sort(byMemoryKey),
+        memory_meta: [...memoryMeta.values()].sort(byMemoryKey),
+        memory_snapshots: [...memorySnapshots.values()].sort((a, b) => byId(a.surface, b.surface)),
+        memory_snapshot_changes: await this.listMemoryChanges(),
+        memory_traces: await this.listMemoryTraces(),
       });
     };
     return this.writes ? this.writes.run(read) : read();
@@ -77,6 +94,85 @@ export class MemoryAppStore implements AppStore {
   private async write(work: () => void): Promise<void> {
     if (this.writes) return this.writes.run(work);
     work();
+  }
+
+  async getMemoryDoc({ layer, docKey }: MemoryDocKey): Promise<StoredMemoryDoc | null> {
+    return structuredClone(this.state.memoryDocs.get(`${layer}:${docKey}`) ?? null);
+  }
+
+  async listMemoryDocs(): Promise<StoredMemoryDoc[]> {
+    return structuredClone([...this.state.memoryDocs.values()].sort(byMemoryKey));
+  }
+
+  async saveMemoryDoc(doc: StoredMemoryDoc): Promise<void> {
+    await this.write(() => this.state.memoryDocs.set(`${doc.layer}:${doc.doc_key}`, { ...doc }));
+  }
+
+  async deleteMemoryDoc({ layer, docKey }: MemoryDocKey): Promise<void> {
+    await this.write(() => this.state.memoryDocs.delete(`${layer}:${docKey}`));
+  }
+
+  async getMemoryMeta({ layer, docKey }: MemoryDocKey): Promise<StoredMemoryMeta | null> {
+    return structuredClone(this.state.memoryMeta.get(`${layer}:${docKey}`) ?? null);
+  }
+
+  async saveMemoryMeta(meta: StoredMemoryMeta): Promise<void> {
+    await this.write(() => this.state.memoryMeta.set(`${meta.layer}:${meta.doc_key}`, { ...meta }));
+  }
+
+  async deleteMemoryMeta({ layer, docKey }: MemoryDocKey): Promise<void> {
+    await this.write(() => this.state.memoryMeta.delete(`${layer}:${docKey}`));
+  }
+
+  async getMemorySnapshot(surface: MemorySurface): Promise<StoredMemorySnapshot | null> {
+    return structuredClone(this.state.memorySnapshots.get(surface) ?? null);
+  }
+
+  async saveMemorySnapshot(snapshot: StoredMemorySnapshot): Promise<void> {
+    await this.write(() => this.state.memorySnapshots.set(snapshot.surface, { ...snapshot }));
+  }
+
+  async listMemoryChanges(surface?: MemorySurface): Promise<StoredMemoryChange[]> {
+    return structuredClone([...this.state.memoryChanges.values()]
+      .filter((row) => surface === undefined || surface === row.surface)
+      .sort((a, b) => b.created_at - a.created_at || byId(a.change_id, b.change_id)));
+  }
+
+  async appendMemoryChange(change: StoredMemoryChange): Promise<void> {
+    await this.write(() => {
+      if (this.state.memoryChanges.has(change.change_id)) throw new Error("记忆变更 ID 重复");
+      this.state.memoryChanges.set(change.change_id, { ...change });
+    });
+  }
+
+  async clearMemoryChanges(surface: MemorySurface): Promise<void> {
+    await this.write(() => {
+      for (const [id, row] of this.state.memoryChanges) {
+        if (row.surface === surface) this.state.memoryChanges.delete(id);
+      }
+    });
+  }
+
+  async listMemoryTraces(surface?: MemorySurface, since?: number): Promise<StoredMemoryTrace[]> {
+    return structuredClone([...this.state.memoryTraces.values()]
+      .filter((row) => (surface === undefined || surface === row.surface)
+        && (since === undefined || row.created_at >= since))
+      .sort((a, b) => b.created_at - a.created_at || byId(a.trace_id, b.trace_id)));
+  }
+
+  async appendMemoryTrace(trace: StoredMemoryTrace): Promise<void> {
+    await this.write(() => {
+      if (this.state.memoryTraces.has(trace.trace_id)) throw new Error("记忆 Trace ID 重复");
+      this.state.memoryTraces.set(trace.trace_id, { ...trace });
+    });
+  }
+
+  async clearMemoryTraces(surface: MemorySurface): Promise<void> {
+    await this.write(() => {
+      for (const [id, row] of this.state.memoryTraces) {
+        if (row.surface === surface) this.state.memoryTraces.delete(id);
+      }
+    });
   }
 
   async getProviderConnection(id: string): Promise<StoredProviderConnection | null> {
@@ -196,6 +292,10 @@ export class MemoryAppStore implements AppStore {
       binding: bindings.get(JSON.stringify([skill.skill_id, scope]))?.enabled ?? null,
       manifest: revisions.get(JSON.stringify([skill.skill_id, skill.active_revision]))?.manifest_json ?? null,
     }));
+  }
+
+  async deleteSetting(name: string): Promise<void> {
+    await this.write(() => { this.state.settings.delete(name); });
   }
 
   async writeSetting(name: string, value: string): Promise<void> {
@@ -390,9 +490,14 @@ export class MemoryAppStore implements AppStore {
     return structuredClone(this.state.sessions.get(id) ?? null);
   }
 
-  async saveSession(session: StoredSession): Promise<void> {
+  async saveSession(session: SessionWrite): Promise<void> {
     await this.write(() => {
-      this.state.sessions.set(session.session_id, structuredClone(session));
+      const current = this.state.sessions.get(session.session_id);
+      this.state.sessions.set(session.session_id, structuredClone({
+        ...session, persona_id: current ? current.persona_id : session.persona_id ?? null,
+        compressed_summary: current ? current.compressed_summary : session.compressed_summary ?? null,
+        summary_up_to_msg_id: current ? current.summary_up_to_msg_id : session.summary_up_to_msg_id ?? null,
+      }));
     });
   }
 
@@ -405,10 +510,42 @@ export class MemoryAppStore implements AppStore {
     return (await this.listSessions()).filter(({ path_id }) => path_id === pathId);
   }
 
-  async updateSession(session: StoredSession): Promise<void> {
+  async updateSession(session: SessionWrite): Promise<void> {
     await this.write(() => {
-      if (this.state.sessions.has(session.session_id)) this.state.sessions.set(session.session_id, structuredClone(session));
+      const current = this.state.sessions.get(session.session_id);
+      if (current) this.state.sessions.set(session.session_id, structuredClone({ ...session, persona_id: current.persona_id,
+        compressed_summary: current.compressed_summary, summary_up_to_msg_id: current.summary_up_to_msg_id }));
     });
+  }
+
+  async setMasterySummary(id: string, summary: string | null, through: string | null): Promise<void> {
+    await this.write(() => {
+      const session = this.state.sessions.get(id);
+      if (session?.kind === "mastery") this.state.sessions.set(id, { ...session, compressed_summary: summary, summary_up_to_msg_id: through });
+    });
+  }
+
+  async setSessionPersona(id: string, personaId: string | null): Promise<void> {
+    await this.write(() => {
+      const session = this.state.sessions.get(id);
+      if (session) this.state.sessions.set(id, { ...session, persona_id: personaId });
+    });
+  }
+
+  async listPersonas(): Promise<StoredPersona[]> {
+    return structuredClone([...this.state.personas.values()].sort((a, b) => byId(a.persona_id, b.persona_id)));
+  }
+
+  async getPersona(id: string): Promise<StoredPersona | null> {
+    return structuredClone(this.state.personas.get(id) ?? null);
+  }
+
+  async savePersona(persona: StoredPersona): Promise<void> {
+    await this.write(() => { this.state.personas.set(persona.persona_id, structuredClone(persona)); });
+  }
+
+  async deletePersona(id: string): Promise<void> {
+    await this.write(() => { this.state.personas.delete(id); });
   }
 
   async deleteSessionsByPath(pathId: string, kind: string): Promise<void> {

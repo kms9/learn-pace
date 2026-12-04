@@ -1,8 +1,11 @@
 import {
-  ExtensionPrepareError, KnowledgeCardError, Lf01ChatError, RestoreGateError, messageQuotes, messageSkillReceipts, messageSkillSelection, publicQuickCheck, quickCheckExcerpt, renderedChatSelections,
+  ContinuationStaleError, ExtensionPrepareError, KnowledgeCardError, Lf01ChatError, PersonaError, RestoreGateError,
+  continuationReference, memoryRefs, messageQuotes, messageSkillReceipts, messageSkillSelection, publicQuickCheck, quickCheckExcerpt, renderedChatSelections,
   messageKnowledgeCitations, messageKnowledgeProvenance, messageKnowledgeReceipts,
   type ChatQuote, type ChatSelection, type SkillReceipt, type KnowledgeChoice, type KnowledgeCitation, type KnowledgeReceipt,
+  type ContinuationAction, type ContinuationReference,
 } from "@learn-pace/app-host";
+import type { MemoryL3Slot } from "@learn-pace/domain";
 import type { SkillScope, StoredMessage, StoredSession, StoredSourceBinding } from "@learn-pace/infra";
 import * as Clipboard from "expo-clipboard";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -10,17 +13,32 @@ import { useCallback, useEffect, useRef, useState, type ComponentRef, type React
 import {
   Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from "react-native";
+import { useMemorySuggestions } from "../context/useMemorySuggestions";
 import { useApp } from "../context/AppContext";
 import { colors, radius, spacing } from "../theme";
 import { ChatAction, ChatSheet, ComposerSkillChip, ConversationComposer, ScrollToBottomButton, useConversationScroll } from "./chat-controls";
+import { MemoryAttachmentChips, MemoryAttachmentPicker } from "./memory/MemoryAttachmentPicker";
 import { MessageContent } from "./MessageContent";
 import { QuickCheckCard } from "./QuickCheckCard";
+import { ResponseStylePicker } from "./ResponseStylePicker";
 import { skillShortVersion } from "./SkillDetails";
 
 type SelectionAction = "quote" | "little_tutor" | "goal" | "save";
 type ChatOperation = "turn" | "delete" | "quick-check";
 type SourceSelection = { message: StoredMessage; candidates?: ChatSelection[] };
 type RenderedSelection = { message: StoredMessage; text: string };
+type RepeatAction = "retry" | "regenerate";
+type ContinuationSheet =
+  | { kind: "preview" | "source"; ref: ContinuationReference }
+  | { kind: "stale"; error: ContinuationStaleError; repeat?: { messageId: string; action: RepeatAction } };
+
+function ContinuationPreview({ refData: { preview } }: { refData: ContinuationReference }) {
+  return <View style={styles.skillOption}>
+    <Text style={styles.prose}>{preview.pathName} · {preview.objectiveName}</Text>
+    <Text style={styles.meta}>{preview.statusLabel}</Text>
+    <Text style={styles.prose}>{preview.nextActionSummary}</Text>
+  </View>;
+}
 const starterPrompts = [
   ["讲懂一个概念", "请用一个生活中的例子解释："],
   ["帮我解一道题", "请带我一步步分析这道题："],
@@ -39,18 +57,24 @@ type Properties = {
 };
 
 function feedback(error: unknown): string {
-  return error instanceof ExtensionPrepareError || error instanceof Lf01ChatError || error instanceof KnowledgeCardError || error instanceof RestoreGateError
+  return error instanceof ExtensionPrepareError || error instanceof Lf01ChatError || error instanceof KnowledgeCardError ||
+    error instanceof RestoreGateError || error instanceof PersonaError
     ? error.message : "无法完成操作，请重试";
 }
 
 export function ChatConversation({
   sessionId, initialMessages, scope, onSessionStarted, onFirstMessage, onThreadsChanged, renderThreadMarker, renderReplyExtra, intro,
 }: Properties) {
-  const { chat, knowledge, knowledgeCards, snapshot } = useApp();
+  const { chat, knowledge, knowledgeCards, snapshot, suggestedDraft, online, suggestions } = useApp();
   const router = useRouter();
   const [messages, setMessages] = useState(initialMessages);
   const [draft, setDraft] = useState("");
   const [quotes, setQuotes] = useState<ChatQuote[]>([]);
+  const [continuation, setContinuation] = useState<ContinuationReference>();
+  const [memorySlots, setMemorySlots] = useState<MemoryL3Slot[]>([]);
+  const [memoryPicker, setMemoryPicker] = useState(false);
+  const [draftPersonaId, setDraftPersonaId] = useState<string | null>(null);
+  const [continuationSheet, setContinuationSheet] = useState<ContinuationSheet>();
   const [skillId, setSkillId] = useState<string>();
   const [skills, setSkills] = useState<{ skillId: string; name: string; description: string }[] | null>();
   const [receipts, setReceipts] = useState<SkillReceipt[]>();
@@ -63,6 +87,17 @@ export function ChatConversation({
   const [citation, setCitation] = useState<KnowledgeCitation>();
   const [sourceReceipts, setSourceReceipts] = useState<KnowledgeReceipt[]>();
   const isMainChat = scope === "lf01";
+  const starters = useMemorySuggestions(isMainChat && messages.length === 0 && !intro);
+  useFocusEffect(useCallback(() => {
+    if (!isMainChat || !suggestedDraft.current) return;
+    const selected = suggestedDraft.current;
+    suggestedDraft.current = undefined;
+    let focused = true;
+    void suggestions.read({ online }).then(items => {
+      if (focused && items.some(item => item.prompt === selected)) setDraft(current => current || selected);
+    });
+    return () => { focused = false; };
+  }, [isMainChat, online, suggestedDraft, suggestions]));
   const [busy, setBusy] = useState<ChatOperation | null>(null);
   const busyRef = useRef(false);
   const targetId = useRef(sessionId);
@@ -152,7 +187,7 @@ export function ChatConversation({
     }
   }
 
-  function send() {
+  function send(attachment: ContinuationReference | null | undefined = continuation) {
     if (!configured || generating || !draft.trim()) return;
     void run("turn", async () => {
       targetId.current = sessionId;
@@ -164,20 +199,26 @@ export function ChatConversation({
           if (!messages.some(({ role }) => role === "user")) onFirstMessage?.(message.session_id, message.content);
           setDraft("");
           setQuotes([]);
+          setContinuation(undefined);
+          setMemorySlots([]);
           setSkillId(undefined);
         }
       };
-      if (sessionId) {
-        await chat.send(sessionId, draft, quotes, { skillId, knowledge: knowledgeChoice, onMessage });
-      } else {
-        await chat.sendNew(draft, quotes, { skillId, knowledge: knowledgeChoice,
-          onSession(session) {
+      const options = { skillId, knowledge: knowledgeChoice, continuation: isMainChat ? attachment ?? undefined : undefined,
+        memoryRefs: isMainChat ? memorySlots : undefined, onMessage };
+      try {
+        if (sessionId) {
+          await chat.send(sessionId, draft, quotes, options);
+        } else {
+          await chat.sendNew(draft, quotes, { ...options, personaId: draftPersonaId, onSession(session) {
             targetId.current = session.session_id;
             onSessionStarted?.(session);
             if (stopRequested.current) chat.stop(session.session_id);
-          },
-          onMessage,
-        });
+          } });
+        }
+      } catch (cause) {
+        if (!(cause instanceof ContinuationStaleError)) throw cause;
+        setContinuationSheet({ kind: "stale", error: cause });
       }
     });
   }
@@ -188,13 +229,17 @@ export function ChatConversation({
     if (id) chat.stop(id);
   }
 
-  function repeat(messageId: string, action: "retry" | "regenerate") {
+  function repeat(messageId: string, action: RepeatAction, continuationAction?: ContinuationAction) {
     if (!sessionId) return;
     void run("turn", async () => {
       targetId.current = sessionId;
       try {
-        await chat[action](sessionId, messageId, applyMessage);
+        await chat[action](sessionId, messageId, applyMessage, continuationAction);
       } catch (cause) {
+        if (cause instanceof ContinuationStaleError) {
+          setContinuationSheet({ kind: "stale", error: cause, repeat: { messageId, action } });
+          return;
+        }
         if (cause instanceof ExtensionPrepareError) {
           const reply = messages.find(({ message_id }) => message_id === messageId);
           const user = messages.find(({ message_id }) => message_id === reply?.metadata?.source_user_message_id);
@@ -205,13 +250,52 @@ export function ChatConversation({
     });
   }
 
+  function previewContinuation() {
+    Keyboard.dismiss();
+    setError(undefined);
+    void chat.previewContinuation().then((ref) => {
+      if (ref) setContinuationSheet({ kind: "preview", ref });
+      else setError("暂无可引用的最近学习记录。");
+    }).catch((cause: unknown) => setError(feedback(cause)));
+  }
+
+  function openContinuationSource(ref: ContinuationReference) {
+    void chat.checkContinuation(ref).then((check) => {
+      if (check.status === "invalid") {
+        setContinuationSheet(undefined);
+        setError(check.reason);
+        return;
+      }
+      if (check.status === "changed") {
+        setContinuationSheet({ kind: "source", ref: check.updated });
+        return;
+      }
+      setContinuationSheet(undefined);
+      const { pathId, sessionId: originalSession } = check.current.source;
+      router.push({ pathname: "/mastery/[pathId]/session/[sessionId]", params: { pathId, sessionId: originalSession } });
+    }).catch((cause: unknown) => setError(feedback(cause)));
+  }
+
+  function resolveStale(sheet: Extract<ContinuationSheet, { kind: "stale" }>, updated?: ContinuationReference) {
+    setContinuationSheet(undefined);
+    if (sheet.repeat) {
+      repeat(sheet.repeat.messageId, sheet.repeat.action, updated
+        ? { kind: "approve_updated", fingerprint: updated.fingerprint } : { kind: "remove" });
+    } else {
+      setContinuation(updated);
+      send(updated ?? null);
+    }
+  }
+
   async function useCurrentVersion(message: StoredMessage) {
     if (busyRef.current) return;
     const original = messageSkillSelection(message)[0]?.skillId;
     const menu = await chat.listSelectableSkills(scope);
     const current = menu.find((item) => item.skillId === original);
     setDraft(message.content);
+    setContinuation(undefined);
     setQuotes(messageQuotes(message));
+    setMemorySlots(isMainChat ? memoryRefs(message.metadata?.memory_refs) : []);
     setSkillId(current?.skillId);
     setResend(undefined);
     setError(original && !current ? "此技能在当前场景已不可用，已回填原消息和引用。" : undefined);
@@ -240,7 +324,9 @@ export function ChatConversation({
   function switchToOrdinary() {
     if (resend) {
       setDraft(resend.content);
+      setContinuation(undefined);
       setQuotes(messageQuotes(resend));
+      setMemorySlots(isMainChat ? memoryRefs(resend.metadata?.memory_refs) : []);
     }
     if (skillId === "ima-knowledge") setSkillId(undefined);
     setKnowledgeChoice(null);
@@ -370,10 +456,11 @@ export function ChatConversation({
         {messages.length === 0 && !intro && <View style={styles.welcome}>
           <Text accessibilityRole="header" style={styles.emptyTitle}>有什么想了解的？</Text>
           {isMainChat && <View style={styles.starters}>
-            {starterPrompts.map(([label, prompt]) => <View key={label} style={styles.starter}>
+            {(starters.items.length ? starters.items.map(item => [item.title, item.prompt] as const) : starterPrompts).map(([label, prompt]) => <View key={label} style={styles.starter}>
               <ChatAction label={label} disabled={!!draft || generating}
                 onPress={() => setDraft((current) => current || prompt)} />
             </View>)}
+            {!!starters.items.length && <ChatAction label="换一批" onPress={starters.refresh} />}
           </View>}
         </View>}
         {messages.map((message) => {
@@ -390,6 +477,7 @@ export function ChatConversation({
               learningGoal={() => quickCheckLearningGoal(sessionId, message)} />
           </View>;
           const isUser = message.role === "user";
+          const learning = isMainChat && isUser ? continuationReference(message.metadata?.learning_continuation) : undefined;
           const done = message.status === "committed";
           const canSelect = done && !!message.content.trim();
           const live = message.status === "generating";
@@ -413,6 +501,8 @@ export function ChatConversation({
                 onLongPress={canSelect ? () => setSelected({ message }) : undefined}>
                 <QuoteList quotes={messageQuotes(message)} />
                 <Text style={styles.prose}>{message.content}</Text>
+                {isMainChat && <MemoryAttachmentChips slots={memoryRefs(message.metadata?.memory_refs)}
+                  missing={memoryRefs(message.metadata?.memory_refs_missing)} />}
               </Pressable> : <View style={styles.answer} testID="chat-reply">
                 <MessageContent content={message.content} streaming={live}
                   onSelectionChange={canSelect && Platform.OS === "android" ? (text) => trackSelection(message, text) : undefined}
@@ -428,7 +518,11 @@ export function ChatConversation({
                 {message.status === "failed" && (
                   <Text style={styles.problem}>{String(message.metadata?.error ?? "回复失败，请重试")}</Text>
                 )}
+                {message.metadata?.persona_fallback === true &&
+                  <Text style={styles.meta}>原回答风格已不可用，本轮使用默认风格。</Text>}
               </View>}
+              {learning && <ChatAction label={`学习来源 · ${learning.preview.objectiveName}`} subtle
+                onPress={() => openContinuationSource(learning)} />}
               {messageReceipts.length > 0 && <View style={styles.tools}>
                 <ChatAction label={`技能记录 · ${[...new Set(messageReceipts.map(({ name }) => name))].join("、")}`}
                   subtle testID="chat-skill-receipts" onPress={() => setReceipts(messageReceipts)} />
@@ -484,15 +578,26 @@ export function ChatConversation({
         <ConversationComposer label="输入消息" testID="chat-composer"
           placeholder={isMainChat ? `问${snapshot.assistantName}…` : "问助教…"} draft={draft}
           inputRef={composerInput}
-          onChangeText={setDraft} editable={!busy && !generating} send={send}
+          onChangeText={setDraft} editable={!busy && !generating} send={() => send()}
           sendDisabled={!!busy || !configured || !draft.trim()} stop={generating ? stop : undefined}
           model={model} openModelSettings={() => router.push("/settings/model")}
           action={<>
             <ChatAction label="技能" testID="chat-skill-menu" subtle disabled={!!busy || generating} onPress={chooseSkill} />
             <ChatAction label="知识库" testID="chat-knowledge-menu" subtle disabled={!!busy || generating} onPress={chooseLibrary} />
+            {isMainChat && <ChatAction label="记忆" testID="chat-memory-menu" subtle disabled={!!busy || generating}
+              onPress={() => { Keyboard.dismiss(); setMemoryPicker(true); }} />}
             {isMainChat && <ChatAction label={busy === "quick-check" ? "出题中…" : "考考我"} subtle
               testID="quick-check-composer-action" disabled={!canStartCheck} onPress={() => createQuickCheck()} />}
           </>}>
+          {isMainChat && (continuation ? <View style={styles.quote}>
+            <Text numberOfLines={1} style={styles.quoteText}>{continuation.preview.pathName} · {continuation.preview.objectiveName}</Text>
+            <ChatAction label="预览" subtle onPress={() => setContinuationSheet({ kind: "preview", ref: continuation })} />
+            <ChatAction label="移除学习引用" subtle onPress={() => setContinuation(undefined)} />
+          </View> : <ChatAction label="接续最近学习" subtle disabled={!!busy || generating} onPress={previewContinuation} />)}
+          {isMainChat && <ResponseStylePicker sessionId={sessionId ?? undefined}
+            draftPersonaId={draftPersonaId} selectDraft={setDraftPersonaId} />}
+          {isMainChat && <MemoryAttachmentChips slots={memorySlots}
+            remove={(slot) => setMemorySlots((current) => current.filter((item) => item !== slot))} />}
           {skillId && <ComposerSkillChip skillId={skillId} remove={() => setSkillId(undefined)} />}
           {effectiveKnowledge && <View style={styles.quote}>
             <Text numberOfLines={1} style={styles.quoteText}>{selectedLibrary?.name ?? "待授权知识库"}</Text>
@@ -504,6 +609,26 @@ export function ChatConversation({
           <QuoteList quotes={quotes} remove={(index) => setQuotes((current) => current.filter((_, i) => i !== index))} />
         </ConversationComposer>
       </View>
+      {isMainChat && memoryPicker && <MemoryAttachmentPicker selected={memorySlots} apply={setMemorySlots}
+        close={() => setMemoryPicker(false)} />}
+      {continuationSheet && <ChatSheet title="接续最近学习" close={() => setContinuationSheet(undefined)}>
+        {continuationSheet.kind === "stale" ? <>
+          <Text accessibilityRole="alert" style={styles.problem}>{continuationSheet.error.message}</Text>
+          {continuationSheet.error.check.status === "changed" && <>
+            <ContinuationPreview refData={continuationSheet.error.check.updated} />
+            <ChatAction label="确认使用更新后的引用" primary disabled={!!busy}
+              onPress={() => {
+                if (continuationSheet.error.check.status === "changed") resolveStale(continuationSheet, continuationSheet.error.check.updated);
+              }} />
+          </>}
+          <ChatAction label="移除引用后发送" disabled={!!busy} onPress={() => resolveStale(continuationSheet)} />
+        </> : <>
+          <ContinuationPreview refData={continuationSheet.ref} />
+          {continuationSheet.kind === "preview" && <ChatAction label="附带到本轮" primary disabled={!!busy}
+            onPress={() => { setContinuation(continuationSheet.ref); setContinuationSheet(undefined); }} />}
+          <ChatAction label="打开原会话" onPress={() => openContinuationSource(continuationSheet.ref)} />
+        </>}
+      </ChatSheet>}
       {skills !== undefined && <ChatSheet title="选择技能" close={() => setSkills(undefined)}>
         {skills === null ? <Text style={styles.meta}>正在读取技能…</Text> : skills.length === 0 ?
           <Text style={styles.meta}>此场景还没有可以手动选择的技能。可在「我的 → 技能管理」中启用。</Text> :

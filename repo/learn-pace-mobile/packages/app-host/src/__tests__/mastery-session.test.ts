@@ -239,3 +239,40 @@ it("resets evidence and abandons all open cards, then deletes only the target to
   expect(await store.get(other.pathId)).not.toBeNull();
   expect(await store.getSession(chat.session_id)).not.toBeNull();
 });
+
+it("原会话从大纲进入学习，发送、重试与重新生成的真实模型请求均携带摘要和完整近期窗口", async () => {
+  const { built, mastery, store, fetch, request, respond, open, host } = harness();
+  const { session, pathId } = await built();
+  await mastery.switchMode(pathId, session.session_id, "study");
+  const reopened = await open(host()).openSession(pathId, session.session_id);
+  expect(reopened.session.mode).toBe("study");
+  expect(reopened.messages.some(row => row.content === "建大纲")).toBe(true);
+  expect(await store.listSessionsByPath(pathId)).toHaveLength(1);
+  for (let i = 0; i < 24; i++) {
+    const base = { session_id: session.session_id, status: "committed", turn_id: "long"+i };
+    await store.saveMessage({ ...base, message_id: "user"+i, role: "user", content: "课堂提问"+i, created_at: 100+i*2, metadata: null });
+    await store.saveMessage({ ...base, message_id: "reply"+i, role: "assistant", content: "课堂回答"+i+"量".repeat(990),
+      created_at: 101+i*2, metadata: { source_user_message_id: "user"+i } });
+  }
+  fetch.mockClear();
+  const json = { learner_state: [{ note: "先讨论过约分", archive_ids: ["hs-tutor-reply0"] }],
+    preferences: [], open_items: [], teaching_history: [], source_anchors: [] };
+  respond(completion([text(JSON.stringify(json))]), new Response("failed", {status: 400}));
+  const failed = await mastery.send(pathId, session.session_id, "请继续");
+  expect(failed.status).toBe("failed");
+  const assertHistory = (index: number) => {
+    const messages = request(index).messages;
+    expect(messages[0]?.content).toContain("先讨论过约分");
+    expect(messages[0]?.content).toContain("mastery_status");
+    expect(messages.filter(m => m.role === "assistant").length).toBeGreaterThan(6);
+    expect(JSON.stringify(messages.slice(1))).toContain("课堂回答23");
+    expect(JSON.stringify(messages.slice(1))).not.toContain("课堂回答0量");
+  };
+  assertHistory(1);
+  await mastery.retry(pathId, session.session_id, failed.message_id);
+  assertHistory(2);
+  respond(call("read_source", { source_id: "hs-tutor-reply0" }), reply());
+  await mastery.regenerate(pathId, session.session_id, failed.message_id);
+  assertHistory(3);
+  expect(JSON.stringify(request(4).messages)).toContain("课堂回答0");
+});

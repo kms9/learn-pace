@@ -1,7 +1,7 @@
 import { StyleSheet, View } from "react-native";
 
 export function WorkspaceIcon({ kind, color }: {
-  kind: "menu" | "compose" | "back" | "records" | "books" | "more" | "chat" | "compass" | "user";
+  kind: "menu" | "compose" | "back" | "records" | "books" | "more" | "chat" | "compass" | "user" | "memory";
   color: string;
 }) {
   const ink = { backgroundColor: color };
@@ -30,6 +30,11 @@ export function WorkspaceIcon({ kind, color }: {
       <View style={[styles.compass, stroke]} />
       <View style={[styles.needle, stroke]} />
     </>}
+    {kind === "memory" && <>
+      <View style={[styles.memoryOuter, stroke]} />
+      <View style={[styles.memoryMiddle, stroke]} />
+      <View style={[styles.memoryCenter, ink]} />
+    </>}
     {kind === "user" && <>
       <View style={[styles.head, stroke]} />
       <View style={[styles.shoulders, stroke]} />
@@ -55,6 +60,9 @@ const styles = StyleSheet.create({
   compass: { position: "absolute", top: 3, left: 3, width: 18, height: 18, borderWidth: 1.7, borderRadius: 10 },
   needle: { position: "absolute", top: 7, left: 10, width: 4, height: 10, borderWidth: 1.5, borderRadius: 2,
     transform: [{ rotate: "36deg" }] },
+  memoryOuter: { position: "absolute", top: 3, left: 3, width: 18, height: 18, borderWidth: 1.5, borderRadius: 9 },
+  memoryMiddle: { position: "absolute", top: 7, left: 7, width: 10, height: 10, borderWidth: 1.5, borderRadius: 5 },
+  memoryCenter: { position: "absolute", top: 11, left: 11, width: 2, height: 2, borderRadius: 1 },
   head: { position: "absolute", top: 3, left: 8, width: 8, height: 8, borderWidth: 1.7, borderRadius: 4 },
   shoulders: { position: "absolute", top: 12, left: 4, width: 16, height: 9, borderWidth: 1.7,
     borderTopLeftRadius: 8, borderTopRightRadius: 8, borderBottomLeftRadius: 3, borderBottomRightRadius: 3 },

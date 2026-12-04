@@ -1,12 +1,13 @@
 import * as SecureStore from "expo-secure-store";
 import { openDatabaseAsync, type SQLiteBindValue, type SQLiteDatabase } from "expo-sqlite";
-import type { LearningProgress, PathStatus, PendingQuestion } from "@learn-pace/domain";
+import type { LearningProgress, MemoryDocKey, MemorySurface, PathStatus, PendingQuestion } from "@learn-pace/domain";
 import {
   SubmissionConflictError, VersionConflictError,
   type AppStore, type DatabaseSnapshot, type PathSummaryRecord, type SecretStore, type StoredDomainEvent, type StoredInteraction,
   type KnowledgeCardFilter, type StoredKnowledgeCard, type StoredMessage, type StoredSession, type StoredThread,
   type SkillScope, type SkillScopeEntry, type StoredSkill, type StoredSkillRevision, type StoredSkillBinding,
-  type StoredProviderConnection, type StoredSourceBinding,
+  type StoredProviderConnection, type StoredSourceBinding, type StoredPersona, type SessionWrite,
+  type StoredMemoryDoc, type StoredMemoryMeta, type StoredMemorySnapshot, type StoredMemoryChange, type StoredMemoryTrace,
 } from "./index.js";
 import { searchKnowledgeCards } from "./knowledge-card-search.js";
 import { migrateLearningDatabase } from "./migrations.js";
@@ -19,15 +20,18 @@ export const expoSecretStore: SecretStore = {
   deleteItem: (key) => SecureStore.deleteItemAsync(key),
 };
 
-type InteractionRow = Omit<StoredInteraction, "question"> & { question: string };
+type InteractionRow = Omit<StoredInteraction, "question" | "grade" | "draft_answers"> & { question: string };
 
 function decodeInteraction(row: InteractionRow): StoredInteraction {
-  const { _grade, ...question } = JSON.parse(row.question) as PendingQuestion & { _grade?: StoredInteraction["grade"] };
-  return { ...row, question, ...(_grade ? { grade: _grade } : {}) };
+  const { _grade, _draft, ...question } = JSON.parse(row.question) as PendingQuestion & {
+    _grade?: StoredInteraction["grade"];
+    _draft?: StoredInteraction["draft_answers"];
+  };
+  return { ...row, question, ...(_grade && { grade: _grade }), ...(_draft && { draft_answers: _draft }) };
 }
 
-function encodeInteraction({ question, grade }: StoredInteraction): string {
-  return JSON.stringify(grade ? { ...question, _grade: grade } : question);
+function encodeInteraction({ question, grade, draft_answers }: StoredInteraction): string {
+  return JSON.stringify({ ...question, _grade: grade, _draft: draft_answers });
 }
 
 type MessageRow = Omit<StoredMessage, "metadata"> & { metadata: string | null };
@@ -81,11 +85,18 @@ export class ExpoLearningStore implements AppStore {
     const bindings = await this.db.getAllAsync<StoredSkillBinding>("SELECT * FROM skill_bindings ORDER BY skill_id, scope");
     const connections = await this.listProviderConnections();
     const sourceBindings = await this.db.getAllAsync<StoredSourceBinding>("SELECT * FROM source_bindings ORDER BY binding_id");
+    const personas = await this.listPersonas();
     return { settings, learning_progress: paths.map(({ progress, version, status }) => ({
       progress: { ...JSON.parse(progress) as LearningProgress, version }, status,
     })), sessions, messages: messages.map(decodeMessage), session_threads: threads,
     interactions: interactions.map(decodeInteraction), domain_events: events.map(decodeDomainEvent), knowledge_cards: cards,
-    skills, skill_revisions: revisions, skill_bindings: bindings, provider_connections: connections, source_bindings: sourceBindings };
+    skills, skill_revisions: revisions, skill_bindings: bindings, provider_connections: connections, source_bindings: sourceBindings,
+    personas,
+    memory_docs: await this.listMemoryDocs(),
+    memory_meta: await this.db.getAllAsync<StoredMemoryMeta>("SELECT * FROM memory_meta ORDER BY layer, doc_key"),
+    memory_snapshots: await this.db.getAllAsync<StoredMemorySnapshot>("SELECT * FROM memory_snapshots ORDER BY surface"),
+    memory_snapshot_changes: await this.listMemoryChanges(),
+    memory_traces: await this.listMemoryTraces() };
   }
 
   async replaceSnapshot(snapshot: DatabaseSnapshot, afterReplace?: (tx: AppStore) => Promise<void>): Promise<void> {
@@ -102,11 +113,105 @@ export class ExpoLearningStore implements AppStore {
       DELETE FROM session_threads;
       DELETE FROM messages;
       DELETE FROM sessions;
+      DELETE FROM personas;
       DELETE FROM learning_progress;
       DELETE FROM settings;
+      DELETE FROM memory_docs;
+      DELETE FROM memory_meta;
+      DELETE FROM memory_snapshots;
+      DELETE FROM memory_snapshot_changes;
+      DELETE FROM memory_traces;
     `);
     await insertSnapshot(this, snapshot);
     await afterReplace?.(this);
+  }
+
+  getMemoryDoc({ layer, docKey }: MemoryDocKey): Promise<StoredMemoryDoc | null> {
+    return this.db.getFirstAsync<StoredMemoryDoc>("SELECT * FROM memory_docs WHERE layer = ? AND doc_key = ?", layer, docKey);
+  }
+
+  listMemoryDocs(): Promise<StoredMemoryDoc[]> {
+    return this.db.getAllAsync<StoredMemoryDoc>("SELECT * FROM memory_docs ORDER BY layer, doc_key");
+  }
+
+  async saveMemoryDoc(row: StoredMemoryDoc): Promise<void> {
+    await this.run(`INSERT INTO memory_docs (layer, doc_key, content, updated_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT (layer, doc_key) DO UPDATE SET
+      content = excluded.content, updated_at = excluded.updated_at`, row.layer, row.doc_key, row.content, row.updated_at);
+  }
+
+  async deleteMemoryDoc({ layer, docKey }: MemoryDocKey): Promise<void> {
+    await this.run("DELETE FROM memory_docs WHERE layer = ? AND doc_key = ?", layer, docKey);
+  }
+
+  getMemoryMeta({ layer, docKey }: MemoryDocKey): Promise<StoredMemoryMeta | null> {
+    return this.db.getFirstAsync<StoredMemoryMeta>("SELECT * FROM memory_meta WHERE layer = ? AND doc_key = ?", layer, docKey);
+  }
+
+  async saveMemoryMeta(row: StoredMemoryMeta): Promise<void> {
+    await this.run(`INSERT INTO memory_meta (layer, doc_key, meta_json, updated_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT (layer, doc_key) DO UPDATE SET
+      meta_json = excluded.meta_json, updated_at = excluded.updated_at`, row.layer, row.doc_key, row.meta_json, row.updated_at);
+  }
+
+  async deleteMemoryMeta({ layer, docKey }: MemoryDocKey): Promise<void> {
+    await this.run("DELETE FROM memory_meta WHERE layer = ? AND doc_key = ?", layer, docKey);
+  }
+
+  getMemorySnapshot(surface: MemorySurface): Promise<StoredMemorySnapshot | null> {
+    return this.db.getFirstAsync<StoredMemorySnapshot>("SELECT * FROM memory_snapshots WHERE surface = ?", surface);
+  }
+
+  async saveMemorySnapshot(row: StoredMemorySnapshot): Promise<void> {
+    await this.run(`INSERT INTO memory_snapshots (surface, state_json, updated_at)
+      VALUES (?, ?, ?) ON CONFLICT (surface) DO UPDATE SET
+      state_json = excluded.state_json, updated_at = excluded.updated_at`, row.surface, row.state_json, row.updated_at);
+  }
+
+  listMemoryChanges(surface?: MemorySurface): Promise<StoredMemoryChange[]> {
+    const where = surface === undefined ? "" : "WHERE surface = ?";
+    return this.db.getAllAsync<StoredMemoryChange>(
+      `SELECT * FROM memory_snapshot_changes ${where} ORDER BY created_at DESC, change_id`,
+      ...(surface === undefined ? [] : [surface]),
+    );
+  }
+
+  async appendMemoryChange(row: StoredMemoryChange): Promise<void> {
+    await this.run(`INSERT INTO memory_snapshot_changes
+      (change_id, surface, kind, entity_id, label, prev_fingerprint, new_fingerprint, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    row.change_id, row.surface, row.kind, row.entity_id, row.label, row.prev_fingerprint, row.new_fingerprint, row.created_at);
+  }
+
+  async clearMemoryChanges(surface: MemorySurface): Promise<void> {
+    await this.run("DELETE FROM memory_snapshot_changes WHERE surface = ?", surface);
+  }
+
+  listMemoryTraces(surface?: MemorySurface, since?: number): Promise<StoredMemoryTrace[]> {
+    const filters: string[] = [];
+    const params: SQLiteBindValue[] = [];
+    if (surface !== undefined) {
+      filters.push("surface = ?");
+      params.push(surface);
+    }
+    if (since !== undefined) {
+      filters.push("created_at >= ?");
+      params.push(since);
+    }
+    const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+    return this.db.getAllAsync<StoredMemoryTrace>(
+      `SELECT * FROM memory_traces ${where} ORDER BY created_at DESC, trace_id`, ...params,
+    );
+  }
+
+  async appendMemoryTrace(row: StoredMemoryTrace): Promise<void> {
+    await this.run(`INSERT INTO memory_traces
+      (trace_id, surface, kind, payload_json, session_id, turn_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    row.trace_id, row.surface, row.kind, row.payload_json, row.session_id, row.turn_id, row.created_at);
+  }
+
+  async clearMemoryTraces(surface: MemorySurface): Promise<void> {
+    await this.run("DELETE FROM memory_traces WHERE surface = ?", surface);
   }
 
   getProviderConnection(id: string): Promise<StoredProviderConnection | null> {
@@ -446,6 +551,10 @@ export class ExpoLearningStore implements AppStore {
     return row?.value ?? null;
   }
 
+  async deleteSetting(name: string): Promise<void> {
+    await this.run("DELETE FROM settings WHERE name = ?", name);
+  }
+
   async writeSetting(name: string, value: string): Promise<void> {
     await this.run(`
       INSERT INTO settings (name, value) VALUES (?, ?)
@@ -457,14 +566,14 @@ export class ExpoLearningStore implements AppStore {
     return this.db.getFirstAsync<StoredSession>("SELECT * FROM sessions WHERE session_id = ?", id);
   }
 
-  async saveSession(session: StoredSession): Promise<void> {
+  async saveSession(session: SessionWrite): Promise<void> {
     await this.run(`
-      INSERT INTO sessions (session_id, kind, path_id, mode, title, model_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET
+      INSERT INTO sessions (session_id, kind, path_id, mode, title, model_id, created_at, updated_at, persona_id, compressed_summary, summary_up_to_msg_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (session_id) DO UPDATE SET
         kind = excluded.kind, path_id = excluded.path_id, mode = excluded.mode, title = excluded.title,
         model_id = excluded.model_id, created_at = excluded.created_at, updated_at = excluded.updated_at
     `, session.session_id, session.kind, session.path_id, session.mode, session.title, session.model_id,
-    session.created_at, session.updated_at);
+    session.created_at, session.updated_at, session.persona_id ?? null, session.compressed_summary ?? null, session.summary_up_to_msg_id ?? null);
   }
 
   async listSessions(): Promise<StoredSession[]> {
@@ -477,10 +586,38 @@ export class ExpoLearningStore implements AppStore {
     );
   }
 
-  async updateSession(session: StoredSession): Promise<void> {
+  async updateSession(session: SessionWrite): Promise<void> {
     await this.run(`UPDATE sessions SET kind = ?, path_id = ?, mode = ?, title = ?, model_id = ?,
       created_at = ?, updated_at = ? WHERE session_id = ?`, session.kind, session.path_id, session.mode, session.title,
     session.model_id, session.created_at, session.updated_at, session.session_id);
+  }
+
+  async setMasterySummary(id: string, summary: string | null, through: string | null): Promise<void> {
+    await this.run("UPDATE sessions SET compressed_summary = ?, summary_up_to_msg_id = ? WHERE session_id = ? AND kind = 'mastery'",
+      summary, through, id);
+  }
+
+  async setSessionPersona(id: string, personaId: string | null): Promise<void> {
+    await this.run("UPDATE sessions SET persona_id = ? WHERE session_id = ?", personaId, id);
+  }
+
+  listPersonas(): Promise<StoredPersona[]> {
+    return this.db.getAllAsync<StoredPersona>("SELECT * FROM personas ORDER BY persona_id");
+  }
+
+  getPersona(id: string): Promise<StoredPersona | null> {
+    return this.db.getFirstAsync<StoredPersona>("SELECT * FROM personas WHERE persona_id = ?", id);
+  }
+
+  async savePersona(persona: StoredPersona): Promise<void> {
+    await this.run(`INSERT INTO personas (persona_id, name, summary, instructions, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (persona_id) DO UPDATE SET name = excluded.name, summary = excluded.summary,
+      instructions = excluded.instructions, created_at = excluded.created_at, updated_at = excluded.updated_at`,
+    persona.persona_id, persona.name, persona.summary, persona.instructions, persona.created_at, persona.updated_at);
+  }
+
+  async deletePersona(id: string): Promise<void> {
+    await this.run("DELETE FROM personas WHERE persona_id = ?", id);
   }
 
   async deleteSessionsByPath(pathId: string, kind: string): Promise<void> {

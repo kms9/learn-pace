@@ -36,8 +36,10 @@ export function savedAnswers(row: StoredInteraction): Answers {
 }
 
 export function projectStudyCard(row: StoredInteraction) {
+  const answers = savedAnswers(row);
   return { interaction_id: row.interaction_id, turn_id: row.turn_id, status: row.status, session_id: row.session_id,
-    question: publicPendingQuestion(row.question), answers: savedAnswers(row), grade: row.grade ?? null };
+    question: publicPendingQuestion(row.question),
+    answers: row.status === "awaiting_input" ? { ...answers, ...row.draft_answers } : answers, grade: row.grade ?? null };
 }
 export type StudyCard = ReturnType<typeof projectStudyCard>;
 
@@ -91,7 +93,10 @@ function sameSubmission(current: StoredInteraction | null, before: StoredInterac
 }
 
 function turnReceipt(row: StoredInteraction) {
+  const assessed = new Set(questionLeaves(row.question).flatMap(({ question_id, knowledge_point_id }) =>
+    row.grade?.questions[question_id]?.final && !row.grade.questions[question_id]?.voided ? [knowledge_point_id] : []));
   return { interaction_id: row.interaction_id, status: row.status, ...publicPendingQuestion(row.question),
+    knowledge_point_id: assessed.size === 1 ? assessed.values().next().value : undefined,
     grade: row.grade, complete: row.status === "graded",
     remaining_question_ids: questionLeaves(row.question).filter(({ question_id }) =>
       !row.grade?.questions[question_id]?.final && !row.grade?.questions[question_id]?.voided).map(({ question_id }) => question_id) };
@@ -145,6 +150,21 @@ export class StudyInteractions {
     return row;
   }
 
+  async saveDraft(scope: Scope, interactionId: string, answers: Answers): Promise<void> {
+    await this.store.runInTransaction(async (tx) => {
+      const row = await this.requireCard(scope, interactionId, tx);
+      if (row.status !== "awaiting_input") throw new StaleInteractionError();
+      const draft = new Map(Object.entries(row.draft_answers ?? {}));
+      for (const { question_id: id } of questionLeaves(row.question)) {
+        const grade = row.grade?.questions[id];
+        if (!grade?.final && !grade?.voided && Object.hasOwn(answers, id)) draft.set(id, answers[id]!);
+      }
+      const draftAnswers = Object.fromEntries(draft);
+      if (Object.entries(draftAnswers).every(([id, value]) => row.draft_answers?.[id] === value)) return;
+      await tx.updateInteraction({ ...row, draft_answers: draftAnswers, updated_at: Math.max(row.updated_at, this.now()) });
+    });
+  }
+
   async submit(scope: Scope, interactionId: string, answers: Answers, submissionId: string) {
     if (!submissionId.trim()) throw new ChatTurnError("缺少作答提交编号，请刷新题卡后重试。");
     return this.store.runInTransaction(async (tx) => {
@@ -189,7 +209,7 @@ export class StudyInteractions {
     }
     if (!Object.values(answers).some((value) => value.trim())) throw new ChatTurnError("请先填写作答");
     const now = this.now();
-    const next: StoredInteraction = { ...row, status: "answered", submission_id: submissionId, updated_at: now,
+    const next: StoredInteraction = { ...row, status: "answered", draft_answers: undefined, submission_id: submissionId, updated_at: now,
       raw_answer: encodeAnswers(row, answers) };
     await tx.updateInteraction(next);
     await this.appendEvent(tx, { pathId: row.path_id, sessionId: row.session_id }, turnId, "AnswerRecorded", now,
@@ -465,7 +485,8 @@ export class StudyInteractions {
         { interaction_id: row.interaction_id, submission_id: row.submission_id, question_id: question.question_id, reason });
     });
     this.reviewChanged?.(false);
-    return { ok: true, action: input.action, question_id: question.question_id, status: updated.status };
+    return { ok: true, action: input.action, question_id: question.question_id,
+      knowledge_point_id: question.knowledge_point_id, status: updated.status };
   }
 }
 

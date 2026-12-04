@@ -3,17 +3,22 @@ import { requestModelId, type AgentRuntime, type ModelConfig, type RuntimeTurnRe
 import { restoreGateFor } from "./restore-gate.js";
 import { finalizeTurnReceipts } from "./extensions/turn-scope/receipts.js";
 import { knowledgeProvenance, unavailableSourceText, type KnowledgeProvenance, type ProvenanceFilter } from "./extensions/knowledge/provenance.js";
+import type { MemoryL3Slot } from "@learn-pace/domain";
 
 export interface ChatQuote {
   text: string;
   source_message_id: string;
   provenance?: KnowledgeProvenance;
+  provenances?: KnowledgeProvenance[];
 }
 
 export class ChatTurnError extends Error {}
 
 export type History = NonNullable<RuntimeTurnRequest["history"]>;
 export type MessageObserver = (message: StoredMessage) => void;
+export type VerifyUserMessage = (user: StoredMessage, tx: AppStore) => Promise<StoredMessage>;
+export const scopedLearningReply = "[这条历史回答使用了仅在当轮生效的学习引用]";
+export const scopedMemoryReply = "[这条历史回答使用了当轮记忆参考]";
 export type ToolActivity = { toolName: string; callId: string; phase: "started" | "finished" };
 const activeTurnsByStore = new WeakMap<AppStore, number>();
 export const hasActiveChatTurns = (store: AppStore) => (activeTurnsByStore.get(store) ?? 0) > 0;
@@ -38,9 +43,9 @@ export function messageQuotes(message: StoredMessage): ChatQuote[] {
   );
 }
 
-function promptWithQuotes(message: StoredMessage, filter?: ProvenanceFilter): string {
-  const references = messageQuotes(message).map(({ text, provenance, source_message_id }, index) =>
-    `引用 ${index + 1}：${filter?.(knowledgeProvenance(provenance), source_message_id) === false ? unavailableSourceText : text}`);
+export function promptWithQuotes(message: StoredMessage, filter?: ProvenanceFilter): string {
+  const references = messageQuotes(message).map(({ text, provenance, provenances, source_message_id }, index) =>
+    `引用 ${index + 1}：${filter?.(provenances ?? knowledgeProvenance(provenance), source_message_id) === false ? unavailableSourceText : text}`);
   return [...references, message.content].join("\n\n");
 }
 
@@ -77,7 +82,9 @@ export function boundedHistory(messages: readonly StoredMessage[], perMessage = 
     const user = users.get(sourceId(reply) ?? "");
     if (!user) continue;
     const question = limitText(promptWithQuotes(user, filter), perMessage);
-    const answer = limitText(filter?.(reply) === false ? unavailableSourceText : reply.content, perMessage);
+    const answer = limitText(filter?.(reply) === false ? unavailableSourceText
+      : reply.metadata?.memory_context_used === true ? scopedMemoryReply
+      : reply.metadata?.learning_continuation_used === true ? scopedLearningReply : reply.content, perMessage);
     const size = Array.from(question).length + Array.from(answer).length;
     if (size > budget) break;
     budget -= size;
@@ -114,8 +121,10 @@ export interface TurnContext {
 
 export type PrepareTurn = (session: StoredSession, config: ModelConfig, context: TurnContext) => Promise<{
   runtime: AgentRuntime;
+  history?: History;
   options?: Pick<RuntimeTurnRequest, "instructions" | "mode" | "pathId" | "maxTurns" | "onModelRound">;
   allowedTools?: readonly string[];
+  memoryRefsMissing?: readonly MemoryL3Slot[];
   toolSettled?: () => void;
   onToolActivity?: (activity: ToolActivity | null) => void;
   publishToolProgress?: boolean;
@@ -178,7 +187,8 @@ export class ChatTurns {
   }
 
   async send(session: StoredSession, content: string, quotes: readonly ChatQuote[], prepare: PrepareTurn,
-    signal: AbortSignal, onMessage?: MessageObserver, metadata?: Record<string, unknown>, filter?: ProvenanceFilter) {
+    signal: AbortSignal, onMessage?: MessageObserver, metadata?: Record<string, unknown>, filter?: ProvenanceFilter,
+    verifyUser?: VerifyUserMessage, trackQuery?: (user: StoredMessage) => Promise<void>) {
     const sessionId = session.session_id;
     const messages = await this.store.listMessages(sessionId);
     const config = await this.requireModel();
@@ -186,28 +196,30 @@ export class ChatTurns {
     // Preserve ordering even when two rows share the same clock tick.
     const createdAt = Math.max(this.clock.nowSeconds(), (messages.at(-1)?.created_at ?? 0) + 0.001);
     const modelId = requestModelId(config);
-    const user: StoredMessage = {
+    const draft: StoredMessage = {
       message_id: this.makeId(), session_id: sessionId, role: "user",
       content, status: "committed", turn_id: turnId, created_at: createdAt,
       metadata: {
         ...metadata,
         model_id: modelId,
-        quotes: quotes.map(({ text, source_message_id, provenance }) => ({ text: limitText(text, 2_000), source_message_id,
-          ...(provenance && { provenance: knowledgeProvenance(provenance) }) })),
+        quotes: quotes.map(({ text, source_message_id, provenance, provenances }) => ({ text: limitText(text, 2_000), source_message_id,
+          ...(provenances?.length && { provenances }), ...(provenance && { provenance: knowledgeProvenance(provenance) }) })),
       },
     };
+    const user = await this.persistUser(draft, verifyUser, session);
     const reply: StoredMessage = {
       message_id: this.makeId(), session_id: sessionId, role: "assistant",
       content: "", status: "generating", turn_id: turnId, created_at: createdAt + 0.001,
       metadata: { source_user_message_id: user.message_id, model_id: modelId },
     };
-    await this.store.saveMessage(user);
     this.publish(user, onMessage);
-    return this.generate(session, config, user, reply, boundedHistory(messages, Infinity, filter), prepare, signal, onMessage, filter);
+    const result = await this.generate(session, config, user, reply, boundedHistory(messages, Infinity, filter), prepare, signal, onMessage, filter);
+    if (result.status === "committed" && user.content.trim() && trackQuery) await trackQuery(user);
+    return result;
   }
 
   async repeat(session: StoredSession, replyId: string, action: "retry" | "regenerate", prepare: PrepareTurn,
-    signal: AbortSignal, onMessage?: MessageObserver, filter?: ProvenanceFilter) {
+    signal: AbortSignal, onMessage?: MessageObserver, filter?: ProvenanceFilter, verifyUser?: VerifyUserMessage) {
     const messages = await this.store.listMessages(session.session_id);
     const { user, reply, userIndex } = turnFrom(messages, replyId);
     const allowed = action === "retry"
@@ -217,10 +229,25 @@ export class ChatTurns {
         ).at(-1)?.message_id === replyId;
     if (!allowed) throw new ChatTurnError("此回复无法执行该操作");
     const config = await this.requireModel();
-    return this.generate(session, config, user, {
+    const current = verifyUser ? await this.persistUser(user, verifyUser) : user;
+    if (current !== user) this.publish(current, onMessage);
+    return this.generate(session, config, current, {
       ...reply, content: "", status: "generating", turn_id: this.makeId(),
       metadata: { source_user_message_id: user.message_id, model_id: requestModelId(config) },
     }, boundedHistory(messages.slice(0, userIndex), Infinity, filter), prepare, signal, onMessage, filter);
+  }
+
+  private async persistUser(user: StoredMessage, verifyUser?: VerifyUserMessage, session?: StoredSession) {
+    const save = async (tx: AppStore) => {
+      const verified = verifyUser ? await verifyUser(user, tx) : user;
+      const current = session && (session.kind === "lf01" || session.kind === "mastery")
+        ? await tx.getSession(session.session_id) ?? session : undefined;
+      const captured = current?.persona_id
+        ? { ...verified, metadata: { ...verified.metadata, persona_id: current.persona_id } } : verified;
+      await tx.saveMessage(captured);
+      return captured;
+    };
+    return verifyUser ? this.store.runInTransaction(save) : save(this.store);
   }
 
   async requireModel(): Promise<ModelConfig> {
@@ -240,6 +267,9 @@ export class ChatTurns {
     onMessage?: MessageObserver,
     filter?: ProvenanceFilter,
   ): Promise<StoredMessage> {
+    if (user.metadata?.learning_continuation) {
+      reply = { ...reply, metadata: { ...reply.metadata, learning_continuation_used: true } };
+    }
     await this.store.saveMessage(reply);
     this.publish(reply, onMessage);
     await this.store.saveSession({
@@ -258,8 +288,16 @@ export class ChatTurns {
         if (error instanceof VersionConflictError) conflict = error;
         return undefined;
       });
-    const { runtime, options, allowedTools = [], toolSettled, onToolActivity, publishToolProgress, businessMetadata, auditMetadata,
+    const { runtime, options, allowedTools = [], memoryRefsMissing, toolSettled, onToolActivity, publishToolProgress, businessMetadata, auditMetadata,
       holdText, finalizeTurn, measure } = prepared ?? {};
+    if (memoryRefsMissing !== undefined) {
+      const metadata = { ...user.metadata, memory_refs_missing: [...memoryRefsMissing] };
+      if (JSON.stringify(user.metadata?.memory_refs_missing ?? []) !== JSON.stringify(memoryRefsMissing)) {
+        const updated = { ...user, metadata };
+        await this.store.saveMessage(updated);
+        this.publish(updated, onMessage);
+      }
+    }
     const started = performance.now();
     let ttft: number | null = null;
     const rounds: { input: number | null; output: number | null }[] = [];
@@ -277,7 +315,7 @@ export class ChatTurns {
     if (auditMetadata?.()) checkpoint(content);
     await runtime?.runTurn({
       sessionId: session.session_id, turnId: reply.turn_id!, prompt: promptWithQuotes(user, filter),
-      ...options, allowedTools, history, signal,
+      ...options, allowedTools, history: prepared?.history ?? history, signal,
       ...(measure && { onModelRound: (round: Parameters<NonNullable<RuntimeTurnRequest["onModelRound"]>>[0]) => {
         rounds.push({ input: round.promptTokens ?? null, output: round.completionTokens ?? null });
       } }),

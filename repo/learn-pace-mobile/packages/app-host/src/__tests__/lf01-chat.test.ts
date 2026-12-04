@@ -1,8 +1,10 @@
-import { createKnowledgePoint, createLearningModule, createLearningProgress, createPendingQuestion } from "@learn-pace/domain";
+import { applyGrade, correctAnswerKey, createKnowledgePoint, createLearningModule, createLearningProgress,
+  createPendingQuestion, schedulerForProgress } from "@learn-pace/domain";
 import { MemoryAppStore, MemorySecretStore } from "@learn-pace/infra";
 import { afterEach, expect, it, vi } from "vitest";
 import { completion, modelConfig, streamUntilAborted, text, toolCall } from "../../../runtime/src/__tests__/deepseek-fixture.js";
-import { AppBootstrapService, messageHandoffs, messageQuotes, type MasteryHandoff } from "../index.js";
+import { AppBootstrapService, ContinuationStaleError, RestoreGateError, messageHandoffs, messageQuotes,
+  type MasteryHandoff } from "../index.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -18,6 +20,109 @@ function harness(...responses: Response[]) {
   const request = (index: number) => JSON.parse(String(fetch.mock.calls[index]?.[1]?.body));
   return { store, host, chat: open(), open, configure, fetch, request, advance: () => { now++; } };
 }
+
+async function saveContinuation(store: MemoryAppStore) {
+  const objective = createKnowledgePoint({ id: "point", name: "私有学习点", module_id: "module", type: "procedure" });
+  const progress = createLearningProgress({ book_id: "learning-path", name: "私有主题", modules: [
+    createLearningModule({ id: "module", name: "分数", order: 0, knowledge_points: [objective] }),
+  ] });
+  const scheduler = schedulerForProgress(progress);
+  const question = createPendingQuestion({ question_id: "q", knowledge_point_id: objective.id });
+  const graded = applyGrade(progress, { ...question, evidence_id: "e", session_id: "learning-session", turn_id: "t",
+    learner_answer: "内部作答", verdict: { result: "incorrect", confidence: 1, feedback: "内部评语" },
+  }, scheduler, 8);
+  await store.save(graded);
+  await store.saveSession({ session_id: "learning-session", kind: "mastery", mode: "study", path_id: progress.book_id,
+    title: "精通", model_id: null, created_at: 0, updated_at: 8 });
+  return { graded, question, scheduler };
+}
+
+it("attaches the four preview fields only to the confirmed ordinary turn, with no automatic reuse of its answer", async () => {
+  const replyText = "可选这句话。另有私有主题的复述。";
+  const { chat, store, configure, request } = harness(completion([text(replyText)]));
+  await configure();
+  expect(await chat.previewContinuation()).toBeUndefined();
+  await saveContinuation(store);
+  const continuation = await chat.previewContinuation();
+  if (!continuation) throw new Error("Missing learning preview");
+  const reply = await chat.sendNew("下一步怎么练？", [], { continuation });
+  const first = request(0).messages[0].content;
+  expect(first).toContain(JSON.stringify(continuation.preview));
+  expect(first).not.toMatch(/内部评语|内部作答|learning-session/);
+  const originals = await store.listMessages(reply.session_id);
+  expect(originals[0]).toMatchObject({ content: "下一步怎么练？", metadata: { learning_continuation: { preview: continuation.preview } } });
+  expect(reply.content).toBe(replyText);
+  await chat.send(reply.session_id, "再问一件事");
+  expect(JSON.stringify(request(1).messages)).not.toMatch(/私有主题|私有学习点/);
+  const textSelection = "可选这句话。";
+  const thread = await chat.createThread(reply.session_id, reply.message_id, { text: textSelection, start: 0, end: textSelection.length });
+  await chat.send(thread.thread_id, "这个选文是什么意思？");
+  expect(JSON.stringify(request(2).messages)).toContain(textSelection);
+  expect(JSON.stringify(request(2).messages)).not.toMatch(/私有主题|私有学习点/);
+});
+
+it("requires the approved fingerprint before regenerating, preserves the old answer when blocked, and supports removal", async () => {
+  const { chat, store, configure, fetch, request } = harness();
+  await configure();
+  const { graded, question, scheduler } = await saveContinuation(store);
+  const preview = await chat.previewContinuation();
+  if (!preview) throw new Error("Missing learning preview");
+  const reply = await chat.sendNew("继续", [], { continuation: preview });
+  const corrected = correctAnswerKey(graded, question, [{ result: "correct", confidence: 1, feedback: "改判" }], scheduler, 9);
+  await store.save(corrected);
+  await expect(chat.regenerate(reply.session_id, reply.message_id)).rejects.toBeInstanceOf(ContinuationStaleError);
+  const newPreview = await chat.checkContinuation(preview);
+  expect(newPreview.status).toBe("changed");
+  if (newPreview.status !== "changed") throw new Error("Expected a changed learning preview");
+  await store.save({ ...corrected, name: "第二次变化" });
+  await expect(chat.regenerate(reply.session_id, reply.message_id, undefined, {
+    kind: "approve_updated", fingerprint: newPreview.updated.fingerprint,
+  })).rejects.toBeInstanceOf(ContinuationStaleError);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await store.getMessage(reply.message_id)).toEqual(reply);
+  const confirmed = await chat.checkContinuation(preview);
+  if (confirmed.status !== "changed") throw new Error("Missing current learning preview");
+  await chat.regenerate(reply.session_id, reply.message_id, undefined, {
+    kind: "approve_updated", fingerprint: confirmed.updated.fingerprint,
+  });
+  expect(JSON.stringify(request(1).messages)).toContain("第二次变化");
+  await chat.regenerate(reply.session_id, reply.message_id, undefined, { kind: "remove" });
+  expect(JSON.stringify(request(2).messages)).not.toContain("第二次变化");
+  expect((await store.listMessages(reply.session_id))[0]?.metadata?.learning_continuation).toBeUndefined();
+});
+
+it("rejects a reset source before opening a draft chat or dispatching the request", async () => {
+  const { host, chat, store, configure, fetch } = harness();
+  await configure();
+  await saveContinuation(store);
+  const preview = await chat.previewContinuation();
+  if (!preview) throw new Error("Missing learning preview");
+  const source = host.createMasterySessionService({ nowSeconds: () => 10 });
+  await source.resetTopic(preview.source.pathId);
+  const onSession = vi.fn();
+  await expect(chat.sendNew("保留这份草稿", [], { continuation: preview, onSession })).rejects.toBeInstanceOf(ContinuationStaleError);
+  expect(await chat.listSessions()).toEqual([]);
+  expect(onSession).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(await chat.sendNew("保留这份草稿")).toMatchObject({ status: "committed" });
+});
+
+it("protects the source from a concurrent reset between user-message commit and the first request", async () => {
+  const { host, chat, store, configure, request } = harness();
+  await configure();
+  await saveContinuation(store);
+  const preview = await chat.previewContinuation();
+  if (!preview) throw new Error("Missing learning preview");
+  const source = host.createMasterySessionService({ nowSeconds: () => 10 });
+  let reset: Promise<unknown> | undefined;
+  await chat.sendNew("继续原主题", [], { continuation: preview, onSession: () => {
+    reset = source.resetTopic(preview.source.pathId).catch((error: unknown) => error);
+  } });
+  expect(await reset).toBeInstanceOf(RestoreGateError);
+  expect(request(0).messages[0].content).toContain(JSON.stringify(preview.preview));
+  await source.resetTopic(preview.source.pathId);
+  expect(await chat.checkContinuation(preview)).toMatchObject({ status: "invalid" });
+});
 
 it("loads local sessions offline, filters other kinds and resolves the configured model for every turn", async () => {
   const { chat, configure, store, fetch, open, request, advance } = harness(
@@ -49,7 +154,7 @@ it("loads local sessions offline, filters other kinds and resolves the configure
     ({ content }: { content: string }) => content,
   )).toEqual(["第一个问题", "一二", "第二个问题"]);
   expect(request(1).tools.map(({ function: tool }: { function: { name: string } }) => tool.name)).toEqual([
-    "mastery_topics", "mastery_sessions", "mastery_open_session", "mastery_new_session",
+    "write_memory", "mastery_topics", "mastery_sessions", "mastery_open_session", "mastery_new_session",
   ]);
   expect(await store.listIds()).toEqual([]);
 });

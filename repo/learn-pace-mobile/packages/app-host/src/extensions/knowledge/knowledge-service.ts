@@ -28,7 +28,7 @@ export class KnowledgeService {
   private readonly discoveries = new Map<string, { revision: number; ref: string; libraries: Map<string, KnowledgeLibrary> }>();
 
   constructor(private readonly store: AppStore, private readonly secrets: SecretStore, private readonly clock: Clock,
-    private readonly makeId: () => string, private readonly request?: typeof fetch) {
+    private readonly makeId: () => string, private readonly request?: typeof fetch, private readonly onRevocation?: () => Promise<void>) {
     this.gate = restoreGateFor(store);
     this.client = new ImaTransport(secrets, async (id) => (await store.getProviderConnection(id))?.credential_ref ?? null, request);
     this.provider = new ImaProvider(this.client);
@@ -73,11 +73,12 @@ export class KnowledgeService {
     }).catch(() => {});
   }
 
-  private invalidate(connectionId: string, bindingId?: string): void {
+  private async invalidate(connectionId: string, bindingId?: string) {
     if (!bindingId) this.discoveries.delete(connectionId);
     for (const active of this.active) {
       if (active.connectionId === connectionId && (!bindingId || active.bindingId === bindingId)) active.controller.abort();
     }
+    await this.onRevocation?.();
   }
 
   invalidateAll(): void {
@@ -133,7 +134,7 @@ export class KnowledgeService {
       if (!connection) return knowledgeFailure("cancelled");
       committed = true;
       pending.close();
-      this.invalidate(id);
+      await this.invalidate(id);
       await this.cleanRetired();
       return ready({ ...publicConnection(connection), elapsedMs: probe.value.elapsedMs });
     } catch {
@@ -162,7 +163,7 @@ export class KnowledgeService {
       else await tx.saveProviderConnection({ ...connection, credential_ref: null, status: "disconnected",
         last_error: null, updated_at: this.clock.nowSeconds() });
     }));
-    this.invalidate(id);
+    await this.invalidate(id);
   }
 
   async discover(connectionId: string, query = "", cursor?: string, signal: AbortSignal = new AbortController().signal) {
@@ -214,7 +215,7 @@ export class KnowledgeService {
       await tx.deleteSourceBinding(bindingId);
       return current;
     }));
-    if (binding) this.invalidate(binding.connection_id, bindingId);
+    if (binding) await this.invalidate(binding.connection_id, bindingId);
   }
 
   async authorize(bindingId: string): Promise<KnowledgeResult<AuthorizedKnowledge>> {

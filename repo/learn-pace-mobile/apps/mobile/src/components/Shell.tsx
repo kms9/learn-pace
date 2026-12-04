@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import type { ComponentRef, ReactNode, Ref } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useApp } from "../context/AppContext";
 import { colors, radius, spacing, typography } from "../theme";
@@ -17,11 +17,13 @@ export function Page({ title, children, secondary = false, keyboard = false, scr
         <Text accessibilityRole="header" style={[styles.title, styles.headerTitle]}>{title}</Text>
         {headerAction}
       </View>}
+      <KeyboardAvoidingView style={styles.screen} enabled={keyboard && Platform.OS === "android"} behavior="padding">
       <ScrollView ref={scrollRef} contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets={keyboard}>
         {secondary && !headerAction && !hidePageTitle && <Text accessibilityRole="header" style={styles.title}>{title}</Text>}
         {children}
       </ScrollView>
       {footer}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }

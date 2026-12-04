@@ -31,6 +31,9 @@ importers:
 
   apps/mobile:
     dependencies:
+      '@expo/dom-webview':
+        specifier: 58.0.2
+        version: 58.0.2(expo@58.0.22)(react-native@0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0))(react@19.3.0)
       '@learn-pace/app-host':
         specifier: workspace:*
         version: link:../../packages/app-host

@@ -1,24 +1,33 @@
 import { databaseSchemaVersion, type AppStore, type Clock, type DatabaseSnapshot, type SecretStore } from "@learn-pace/infra";
+import { memorySettingsKey, memorySuggestionsKey } from "@learn-pace/domain";
 import {
   BackupError, backupCounts, canonicalJson, checkBackupSize, readBackup, type BackupDigest, type BackupEnvelope, type BackupManifest,
 } from "./backup-format.js";
 import { decodeModelRecord, decodeRetiredRefs, isCredentialRef, modelSetting, publicModelSettings, retiredCredentialSetting } from "./model-settings.js";
+import { backupHasTeachingPreferences } from "./learner-preferences.js";
 import { RecoveryService } from "./recovery.js";
 import { restoreGateFor } from "./restore-gate.js";
 import { decodeImaRetiredRefs, imaRetiredCredentialSetting, isImaCredentialRef } from "./extensions/knowledge/ima-credentials.js";
 
+import { accountProfileKey, accountDraftKey } from "./learner-account-profile.js";
+
 export interface BackupPreview {
+  hasLearnerProfile: boolean;
   exportedAt: number;
   counts: BackupManifest["counts"];
   model: { baseUrl: string; model: string } | null;
   formatVersion: BackupManifest["format_version"];
+  hasTeachingPreferences: boolean;
+  hasCustomPersonas: boolean;
+  sessionPersonaCount: number;
+  hasMemorySettings: boolean;
 }
 
 type BackupEnvironment = { appVersion: string; sha256: BackupDigest; clock: Clock; makeId: () => string };
 
 function portableSettings(settings: DatabaseSnapshot["settings"]): DatabaseSnapshot["settings"] {
   return settings.flatMap((setting) => {
-    if (setting.name === retiredCredentialSetting || setting.name === imaRetiredCredentialSetting ||
+    if (setting.name === memorySuggestionsKey || setting.name === accountDraftKey || setting.name === retiredCredentialSetting || setting.name === imaRetiredCredentialSetting ||
         isCredentialRef(setting.name) || isImaCredentialRef(setting.name)) return [];
     if (setting.name !== modelSetting) return [setting];
     const model = decodeModelRecord(setting.value);
@@ -51,7 +60,12 @@ export class BackupRestoreService {
     const { manifest, payload } = await readBackup(raw, this.environment.sha256);
     const model = decodeModelRecord(payload.settings.find(({ name }) => name === modelSetting)?.value ?? null);
     return { exportedAt: manifest.exported_at, counts: manifest.counts, formatVersion: manifest.format_version,
-      model: model && { baseUrl: model.baseUrl, model: model.model } };
+      model: model && { baseUrl: model.baseUrl, model: model.model },
+      hasLearnerProfile: payload.settings.some(({ name }) => name === accountProfileKey),
+      hasTeachingPreferences: backupHasTeachingPreferences(payload.settings),
+      hasCustomPersonas: payload.personas.length > 0,
+      hasMemorySettings: payload.settings.some(({ name }) => name === memorySettingsKey),
+      sessionPersonaCount: payload.sessions.filter(({ persona_id }) => persona_id !== null).length };
   }
 
   async restoreBackup(raw: string): Promise<void> {
@@ -79,15 +93,14 @@ export class BackupRestoreService {
         if (error instanceof BackupError) throw error;
         throw new BackupError("恢复失败，原有本地数据已保留。");
       }
-    });
-    this.afterRestore?.();
+    }, this.afterRestore);
   }
 
   private async restoreSettings(tx: AppStore, source: DatabaseSnapshot["settings"]): Promise<DatabaseSnapshot["settings"]> {
     const local = decodeModelRecord(await tx.readSetting(modelSetting));
     const detached = decodeRetiredRefs(await tx.readSetting(retiredCredentialSetting));
     const restored = decodeModelRecord(source.find(({ name }) => name === modelSetting)?.value ?? null);
-    const settings = source.filter(({ name }) => name !== modelSetting);
+    const settings = source.filter(({ name }) => name !== modelSetting && name !== memorySuggestionsKey && name !== accountDraftKey);
     let credentialRef: string | null = null;
     if (restored && local?.credentialRef && new URL(local.baseUrl).origin === new URL(restored.baseUrl).origin &&
         (await this.secrets.getItem(local.credentialRef).catch(() => null))?.trim()) {

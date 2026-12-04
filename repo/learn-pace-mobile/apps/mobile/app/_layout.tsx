@@ -28,9 +28,16 @@ export default function RootLayout() {
         <Stack.Screen name="chat/thread/[threadId]" options={{ title: "助教追问" }} />
         <Stack.Screen name="learning/mistakes" options={{ title: "错题回看" }} />
         <Stack.Screen name="learning/cards" options={{ title: "知识卡" }} />
+        <Stack.Screen name="memory/index" options={{ title: "记忆" }} />
+        <Stack.Screen name="memory/l1" options={{ title: "工作区镜像" }} />
+        <Stack.Screen name="memory/l2/[surface]" options={{ title: "分模块摘要" }} />
+        <Stack.Screen name="memory/l3/[slot]" options={{ title: "长期记忆" }} />
+        <Stack.Screen name="memory/graph" options={{ title: "记忆图谱" }} />
         <Stack.Screen name="settings/model" options={{ title: "模型服务" }} />
         <Stack.Screen name="settings/assistant-name" options={{ title: "助手名称" }} />
         <Stack.Screen name="settings/reminders" options={{ title: "复习提醒" }} />
+        <Stack.Screen name="settings/preferences" options={{ title: "学习偏好" }} />
+        <Stack.Screen name="settings/memory" options={{ title: "记忆设置" }} />
         <Stack.Screen name="settings/backup" options={{ title: "数据备份与恢复" }} />
         <Stack.Screen name="settings/skills/index" options={{ title: "技能管理" }} />
         <Stack.Screen name="settings/skills/import" options={{ title: "导入技能" }} />

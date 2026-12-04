@@ -1,5 +1,6 @@
 import {
-  learningStage, mapSummary, pathDisplayName, publicPendingQuestion, type LearningProgress, type SessionMode,
+  deriveTeachingSuggestion, learningStage, mapSummary, pathDisplayName, publicPendingQuestion,
+  type LearningProgress, type SessionMode,
 } from "@learn-pace/domain";
 import type { StoredInteraction } from "@learn-pace/infra";
 import { limitText } from "../chat-turns.js";
@@ -7,7 +8,8 @@ import { summarizePath } from "../learning-home.js";
 import { reviewPlan, reviewSnapshot } from "./review.js";
 
 export function masteryStatus(progress: LearningProgress, mode: SessionMode, now: number, open?: StoredInteraction | null,
-  sessionId?: string, plan = reviewPlan(progress, now)) {
+  sessionId?: string, { plan = reviewPlan(progress, now), focusObjectiveId, availableBindings }:
+  { plan?: ReturnType<typeof reviewPlan>; focusObjectiveId?: string; availableBindings?: Set<string> } = {}) {
   const map = mapSummary(progress, now);
   const { next, ...summary } = summarizePath(progress, now, open);
   return {
@@ -16,9 +18,11 @@ export function masteryStatus(progress: LearningProgress, mode: SessionMode, now
     goal: progress.goal ?? "",
     status: summary.total ? "active" as const : "empty" as const,
     mode,
-    sources: (progress.topic_sources ?? []).map(({ id, kind, label, excerpt }) =>
-      ({ id, kind, label, summary: limitText(excerpt, 280) })),
+    sources: (progress.topic_sources ?? []).filter(source => source.kind !== "knowledge_base" || (source.binding_id && availableBindings?.has(source.binding_id)))
+      .map(({ id, kind, label, excerpt, binding_id }) => ({ id, kind, label, summary: limitText(excerpt, 280),
+        ...(kind === "knowledge_base" && { bindingId: binding_id }) })),
     next,
+    teaching_suggestion: mode === "study" ? deriveTeachingSuggestion(progress, { now, next, focusObjectiveId }) : null,
     summary,
     reviews: reviewSnapshot(progress, plan, mode === "review" ? sessionId : undefined),
     map,

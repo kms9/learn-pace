@@ -22,14 +22,20 @@ export interface ApplicationHost {
 }
 
 export { StudyWorkbench, type StudySnapshot } from "./study-workbench.js";
-export { Lf01ChatError, Lf01ChatService, messageQuotes, type ChatSelection, type ChatQuote, type ChatSendOptions } from "./lf01-chat.js";
+export { Lf01ChatError, Lf01ChatService, messageQuotes, type ChatSelection, type ChatQuote, type ChatSendOptions,
+  type ContinuationAction } from "./lf01-chat.js";
 export { publicQuickCheck, quickCheckExcerpt, type PublicQuickCheck } from "./chat-quick-check.js";
 export { renderedChatSelections } from "./chat-selection.js";
 export { chatTitleFromPrompt } from "./chat-turns.js";
-export { MasterySessionError, MasterySessionService, masteryToolStatusLabel, type SubmitAnswerResult, type TopicMaterial } from "./mastery/session-service.js";
+export { MasterySessionError, MasterySessionService, canRegenerateMasteryReply, masteryToolStatusLabel,
+  type SubmitAnswerResult, type TopicMaterial } from "./mastery/session-service.js";
 export { StaleInteractionError, type Answers, type StudyCard } from "./mastery/study.js";
 export { masteryModeLabels, masteryModeNotes, masteryNextLabels, masteryStarters } from "./mastery/copy.js";
-export { LearningHomeService, summarizePath, type LearningAttention, type LearningRecord } from "./learning-home.js";
+export { LearningHomeService, summarizePath, type LearningAttention, type LearningRecord, type LearningRemediation } from "./learning-home.js";
+export { ContinuationStaleError, continuationReference, type ContinuationReference, type LearningContinuation } from "./learning-continuation.js";
+export { LearnerPreferencesService, backupHasTeachingPreferences, type TeachingPreferences } from "./learner-preferences.js";
+export { PersonaError, PersonaService, type PersonaFields, type ResponsePersona } from "./personas.js";
+export { defaultLearnerProfile, profileTextFields, type LearnerProfileFields, type LearnerProfilePatch } from "./mastery/learner-profile.js";
 export { RecoveryService, type RecoveryReport } from "./recovery.js";
 export { RestoreGateError } from "./restore-gate.js";
 export { BackupError, maxBackupBytes, type BackupEnvelope, type BackupManifest } from "./backup-format.js";
@@ -55,6 +61,15 @@ export { messageSkillSelection, messageSkillReceipts, type SkillReceipt } from "
 export { KnowledgeService, type KnowledgeChoice, type PublicKnowledgeConnection } from "./extensions/knowledge/knowledge-service.js";
 export { messageKnowledgeCitations, type KnowledgeCitation } from "./extensions/knowledge/source-ledger.js";
 export { messageKnowledgeReceipts, type KnowledgeReceipt } from "./extensions/knowledge/knowledge-tools.js";
-export { messageKnowledgeSelection, messageKnowledgeProvenance } from "./extensions/knowledge/provenance.js";
+export { messageKnowledgeSelection, messageKnowledgeProvenances, messageKnowledgeProvenance } from "./extensions/knowledge/provenance.js";
 export { hasKnowledgeValue, type KnowledgeBrowsePage, type KnowledgeLibrary, type KnowledgePage } from "./extensions/knowledge/provider.js";
 export { imaSkillName, imaSkillFile } from "./extensions/knowledge/builtin-ima-skill.js";
+
+export { MemoryError, MemoryService, type MemoryPreference } from "./memory/service.js";
+export { MemoryRunController, type MemoryRunEvent, type MemoryRunMode, type MemoryModelSelection, type RunOptions } from "./memory/consolidator.js";
+export { type MemoryEntity, type MemoryOrigin, type MemoryPendingChange } from "./memory/l1-adapters.js";
+export { memoryRefs } from "./memory/chat-tools.js";
+export { traceQuery, type MemoryQuery } from "./memory/recall.js";
+
+export * from "./learner-account-profile.js";
+export { MemorySuggestionsService } from "./memory/suggestions.js";

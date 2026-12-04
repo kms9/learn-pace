@@ -245,7 +245,9 @@ export interface LearnerProfile {
 
 export interface TopicSource {
   id: string;
-  kind: "goal" | "chat" | "text_note";
+  kind: "goal" | "chat" | "text_note" | "knowledge_base";
+  binding_id?: string;
+  provider?: "ima";
   label: string;
   excerpt: string;
   source_session_id?: string;

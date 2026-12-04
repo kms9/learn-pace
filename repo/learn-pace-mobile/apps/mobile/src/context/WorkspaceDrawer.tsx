@@ -10,13 +10,14 @@ import { WorkspaceIcon } from "../components/WorkspaceIcon";
 import { colors, radius, spacing } from "../theme";
 import { useApp } from "./AppContext";
 
-const Context = createContext<{ open: () => void; setActiveSession: (id?: string) => void } | null>(null);
+const Context = createContext<{ open: () => void; setActiveSession: (id?: string) => void; memoryReturn?: string; setMemoryReturn: (ref?: string) => void } | null>(null);
 
 const primaryPaths = new Set<string>(["/", "/chat", "/paths", "/me"]);
 const destinations = [
   { label: "问答", icon: "chat", href: "/chat", match: (path: string) => path === "/chat" || path.startsWith("/chat/") },
   { label: "学习记录", icon: "records", href: "/", match: (path: string) => path === "/" || path.startsWith("/learning/") || path === "/review-reminder" },
   { label: "精通之路", icon: "compass", href: "/paths", match: (path: string) => path === "/paths" || path.startsWith("/mastery/") },
+  { label: "记忆", icon: "memory", href: "/memory", match: (path: string) => /^\/memory(?:\/|$)/.test(path) },
   { label: "知识库管理", icon: "books", href: "/settings/knowledge", match: (path: string) => /^\/settings\/knowledge(?:\/|$)/.test(path) },
   { label: "我的", icon: "user", href: "/me", match: (path: string) => path === "/me" || path.startsWith("/settings/") || path.startsWith("/dev/") },
 ] as const;
@@ -32,10 +33,12 @@ export function WorkspaceDrawerProvider({ children }: PropsWithChildren) {
   const router = useRouter();
   const pathname = usePathname();
   const request = useRef(0);
+  const [memoryReturn, setMemoryReturn] = useState<string>();
   const [visible, setVisible] = useState(false);
   const [activeSessionId, setActiveSession] = useState<string>();
 
   function navigate(href: Href) {
+    setMemoryReturn(undefined);
     const destination = typeof href === "string" ? href : href.pathname;
     if (primaryPaths.has(destination) && !primaryPaths.has(pathname)) {
       // Return to the existing workspace navigator so its screens keep their state.
@@ -49,7 +52,7 @@ export function WorkspaceDrawerProvider({ children }: PropsWithChildren) {
     navigate({ pathname: "/chat", params: { openSessionId: id ?? "", drawerRequest: String(++request.current) } });
   }
 
-  return <Context.Provider value={{ open: () => { Keyboard.dismiss(); setVisible(true); }, setActiveSession }}>
+  return <Context.Provider value={{ open: () => { Keyboard.dismiss(); setVisible(true); }, setActiveSession, memoryReturn, setMemoryReturn }}>
     {children}
     {visible && <WorkspaceDrawer activeSessionId={activeSessionId} close={() => setVisible(false)}
       activeDestination={destinations.find(({ match }) => match(pathname))?.href}

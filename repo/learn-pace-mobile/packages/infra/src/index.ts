@@ -2,7 +2,10 @@
  * Infrastructure ports (SQLite, SecureStore, controllable Clock).
  */
 
-import type { AssessmentResultKind, LearningProgress, PathStatus, PendingQuestion, SessionMode } from "@learn-pace/domain";
+import type {
+  AssessmentResultKind, LearningProgress, MemoryDocKey, MemoryL3Slot, MemorySurface, PathStatus,
+  PendingQuestion, SessionMode,
+} from "@learn-pace/domain";
 
 export interface Clock {
   /** Unix epoch in seconds (matches DeepTutor timestamp convention). */
@@ -34,6 +37,7 @@ export interface StoredInteraction {
   status: "awaiting_input" | "answered" | "graded" | "abandoned";
   question: PendingQuestion;
   raw_answer: string | null;
+  draft_answers?: Record<string, string>;
   submission_id: string | null;
   updated_at: number;
   grade?: InteractionGrade;
@@ -73,6 +77,7 @@ export interface InteractionStore {
 export interface SettingsStore {
   readSetting(name: string): Promise<string | null>;
   writeSetting(name: string, value: string): Promise<void>;
+  deleteSetting(name: string): Promise<void>;
 }
 
 export interface StoredSession {
@@ -82,17 +87,41 @@ export interface StoredSession {
   mode: SessionMode | null;
   title: string;
   model_id: string | null;
+  persona_id: string | null;
+  compressed_summary: string | null;
+  summary_up_to_msg_id: string | null;
   created_at: number;
   updated_at: number;
 }
 
+type SessionExtension = "persona_id" | "compressed_summary" | "summary_up_to_msg_id";
+export type SessionWrite = Omit<StoredSession, SessionExtension> & Partial<Pick<StoredSession, SessionExtension>>;
+
 export interface SessionStore {
   getSession(id: string): Promise<StoredSession | null>;
-  saveSession(session: StoredSession): Promise<void>;
+  saveSession(session: SessionWrite): Promise<void>;
   listSessions(): Promise<StoredSession[]>;
   listSessionsByPath(pathId: string): Promise<StoredSession[]>;
-  updateSession(session: StoredSession): Promise<void>;
+  updateSession(session: SessionWrite): Promise<void>;
+  setMasterySummary(id: string, summary: string | null, through: string | null): Promise<void>;
+  setSessionPersona(id: string, personaId: string | null): Promise<void>;
   deleteSessionsByPath(pathId: string, kind: string): Promise<void>;
+}
+
+export interface StoredPersona {
+  persona_id: string;
+  name: string;
+  summary: string;
+  instructions: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PersonaStore {
+  listPersonas(): Promise<StoredPersona[]>;
+  getPersona(id: string): Promise<StoredPersona | null>;
+  savePersona(persona: StoredPersona): Promise<void>;
+  deletePersona(id: string): Promise<void>;
 }
 
 export interface StoredMessage {
@@ -290,6 +319,59 @@ export interface KnowledgeStore {
   deleteSourceBinding(id: string): Promise<void>;
 }
 
+type StoredMemoryKey =
+  | { layer: "L2"; doc_key: MemorySurface }
+  | { layer: "L3"; doc_key: MemoryL3Slot };
+
+export type StoredMemoryDoc = StoredMemoryKey & { content: string; updated_at: number };
+export type StoredMemoryMeta = StoredMemoryKey & { meta_json: string; updated_at: number };
+
+export interface StoredMemorySnapshot {
+  surface: MemorySurface;
+  state_json: string;
+  updated_at: number;
+}
+
+export interface StoredMemoryChange {
+  change_id: string;
+  surface: MemorySurface;
+  kind: "added" | "modified" | "removed";
+  entity_id: string;
+  label: string;
+  prev_fingerprint: string | null;
+  new_fingerprint: string | null;
+  created_at: number;
+}
+
+export type StoredMemoryTrace = (
+  | { surface: "chat"; kind: "query" | "preference_stated" }
+  | { surface: "kb"; kind: "query" }
+) & {
+  trace_id: string;
+  payload_json: string;
+  session_id: string | null;
+  turn_id: string | null;
+  created_at: number;
+};
+
+export interface MemoryStore {
+  getMemoryDoc(key: MemoryDocKey): Promise<StoredMemoryDoc | null>;
+  listMemoryDocs(): Promise<StoredMemoryDoc[]>;
+  saveMemoryDoc(doc: StoredMemoryDoc): Promise<void>;
+  deleteMemoryDoc(key: MemoryDocKey): Promise<void>;
+  getMemoryMeta(key: MemoryDocKey): Promise<StoredMemoryMeta | null>;
+  saveMemoryMeta(meta: StoredMemoryMeta): Promise<void>;
+  deleteMemoryMeta(key: MemoryDocKey): Promise<void>;
+  getMemorySnapshot(surface: MemorySurface): Promise<StoredMemorySnapshot | null>;
+  saveMemorySnapshot(snapshot: StoredMemorySnapshot): Promise<void>;
+  listMemoryChanges(surface?: MemorySurface): Promise<StoredMemoryChange[]>;
+  appendMemoryChange(change: StoredMemoryChange): Promise<void>;
+  clearMemoryChanges(surface: MemorySurface): Promise<void>;
+  listMemoryTraces(surface?: MemorySurface, since?: number): Promise<StoredMemoryTrace[]>;
+  appendMemoryTrace(trace: StoredMemoryTrace): Promise<void>;
+  clearMemoryTraces(surface: MemorySurface): Promise<void>;
+}
+
 export interface DatabaseSnapshot {
   settings: { name: string; value: string }[];
   learning_progress: { progress: LearningProgress; status: PathStatus }[];
@@ -304,10 +386,16 @@ export interface DatabaseSnapshot {
   skill_bindings: StoredSkillBinding[];
   provider_connections: StoredProviderConnection[];
   source_bindings: StoredSourceBinding[];
+  personas: StoredPersona[];
+  memory_docs: StoredMemoryDoc[];
+  memory_meta: StoredMemoryMeta[];
+  memory_snapshots: StoredMemorySnapshot[];
+  memory_snapshot_changes: StoredMemoryChange[];
+  memory_traces: StoredMemoryTrace[];
 }
 
 export interface AppStore extends SettingsStore, LearningProgressStore, InteractionStore, SessionStore, MessageStore,
-  ThreadStore, KnowledgeCardStore, SkillStore, KnowledgeStore {
+  ThreadStore, KnowledgeCardStore, SkillStore, KnowledgeStore, PersonaStore, MemoryStore {
   /** 所有事务内读写都使用 tx。嵌套事务复用 tx，随外层事务一起提交或回滚。 */
   runInTransaction<T>(work: (tx: AppStore) => Promise<T>): Promise<T>;
   exportSnapshot(): Promise<DatabaseSnapshot>;

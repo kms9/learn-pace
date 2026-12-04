@@ -1,10 +1,10 @@
 import {
-  applyGrade, createKnowledgePoint, createLearningModule, createLearningProgress, createPendingQuestion,
-  schedulerForProgress, setLearnerMasteryOverride,
+  applyGrade, correctAnswerKey, createKnowledgePoint, createLearningModule, createLearningProgress, createPendingQuestion,
+  schedulerForProgress, setLearnerMasteryOverride, voidAttempt, type FinalGrade,
 } from "@learn-pace/domain";
 import { MemoryAppStore, type Clock } from "@learn-pace/infra";
 import { expect, it } from "vitest";
-import { LearningHomeService } from "../index.js";
+import { LearningHomeService, MasterySessionService } from "../index.js";
 
 class FakeClock implements Clock {
   time = 1_700_000_000;
@@ -49,11 +49,28 @@ it("keeps all records in update order and limits attention with waiting sessions
   }
   const full = await home.read();
   expect(full.records.map(({ id }) => id)).toEqual(["5", "4", "3", "2", "1", "0", "due", "older-due"]);
-  expect(full.attention.map((item) => item.path.id)).toEqual(["5", "4", "3", "2", "1"]);
-  expect(full.attention[0]).toMatchObject({ kind: "question", sessionId: "5", prompt: "约分 5 是多少？", answered: true,
-    path: { next: { action: "answer_pending", session_id: "5" } } });
+  expect(full.attention.map((item) => item.path.id)).toEqual(["4", "3", "2", "1", "due"]);
+  expect(full.continuation).toMatchObject({ kind: "answered", source: { pathId: "5", sessionId: "5", recordId: "5" } });
+  expect(full.attention[0]).toMatchObject({ kind: "question", sessionId: "4", prompt: "约分 4 是多少？", answered: false,
+    path: { next: { action: "answer_pending", session_id: "4" } } });
   await store.markGraded("4", clock.time);
-  expect((await home.read()).attention.at(-1)).toMatchObject({ kind: "review", path: { id: "due", dueCount: 1 } });
+  expect((await home.read()).attention.at(-1)).toMatchObject({ kind: "review", path: { id: "older-due", dueCount: 1 } });
+});
+
+it("selects assessed activity over a later topic rename and fills the available remediation slots", async () => {
+  const store = new MemoryAppStore();
+  const clock = new FakeClock();
+  const home = new LearningHomeService(store, clock);
+  for (const [index, id] of ["newest", "second", "third", "fourth"].entries()) {
+    await store.save(grade(path(id, clock.time), id, clock.time - index));
+    await store.saveSession({ session_id: id, path_id: id, title: id, kind: "mastery", mode: "study",
+      model_id: null, created_at: 0, updated_at: 0 });
+  }
+  await store.save({ ...path("renamed-only", clock.time + 10), name: "新名称" });
+  const result = await home.read();
+  expect(result.continuation).toMatchObject({ kind: "assessment",
+    source: { pathId: "newest", sessionId: "newest", objectiveId: "reduce" }, preview: { statusLabel: "错误" } });
+  expect(result.remediation.map(({ pathId }) => pathId)).toEqual(["second", "third", "fourth"]);
 });
 
 it("counts self-reported mastery and reflects a failed review against the same clock", async () => {
@@ -75,5 +92,72 @@ it("counts self-reported mastery and reflects a failed review against the same c
 });
 
 it("projects an empty home when there are no paths", async () => {
-  expect(await new LearningHomeService(new MemoryAppStore(), new FakeClock()).read()).toEqual({ attention: [], records: [] });
+  expect(await new LearningHomeService(new MemoryAppStore(), new FakeClock()).read())
+    .toEqual({ attention: [], records: [], remediation: [] });
+});
+
+const wrong = { result: "incorrect", confidence: 1, feedback: "请再试" } as const;
+const right = { result: "correct", confidence: 1, feedback: "正确" } as const;
+
+function grade(progress: ReturnType<typeof path>, id: string, now: number, verdict: FinalGrade = wrong) {
+  return applyGrade(progress, { evidence_id: id, question_id: id, knowledge_point_id: "reduce",
+    session_id: progress.book_id, turn_id: id, learner_answer: "2", verdict }, schedulerForProgress(progress), now);
+}
+
+it("deduplicates only the unfinished leaves of displayed pending cards before applying the three-item limit", async () => {
+  const store = new MemoryAppStore();
+  const clock = new FakeClock();
+  const home = new LearningHomeService(store, clock);
+  for (const [index, name] of ["a", "b", "c", "d", "e"].entries()) {
+    await store.save(grade(path(name, clock.time), name, clock.time - index));
+  }
+  expect((await home.read()).remediation.map(({ pathId }) => pathId)).toEqual(["a", "b", "c"]);
+  for (const name of ["a", "b"]) {
+    const sessionId = `session-${name}`;
+    await store.saveSession({ session_id: sessionId, path_id: name, title: name, mode: "study", kind: "mastery",
+      model_id: null, created_at: clock.time, updated_at: clock.time });
+    await store.insertInteraction({ interaction_id: `card-${name}`, path_id: name, session_id: sessionId, turn_id: "card",
+      status: "answered", raw_answer: null, submission_id: null, updated_at: clock.time, question: createPendingQuestion({
+        question_id: "group", knowledge_point_id: "compare", questions: [
+          createPendingQuestion({ question_id: "reduce", knowledge_point_id: "reduce" }),
+          createPendingQuestion({ question_id: "compare", knowledge_point_id: "compare" }),
+        ],
+      }), ...name === "b" && { grade: { questions: { reduce: { ...wrong, final: true } } } } });
+  }
+  expect((await home.read()).remediation.map(({ pathId }) => pathId)).toEqual(["b", "c", "d"]);
+  const mastery = new MasterySessionService(store, clock, () => "new", async () => null);
+  const { session, opening } = await mastery.startObjectivePractice("b", "reduce");
+  expect(session.session_id).toBe("session-b");
+  expect(await opening).toBeNull();
+  expect((await store.listSessions()).map(({ session_id }) => session_id)).not.toContain("new");
+  expect((await store.getOpenInteraction("b"))?.interaction_id).toBe("card-b");
+});
+
+it("rechecks evidence after a newer grade, correction, void, reset, restore and topic deletion", async () => {
+  const store = new MemoryAppStore();
+  const clock = new FakeClock();
+  const home = new LearningHomeService(store, clock);
+  const mastery = new MasterySessionService(store, clock, () => "new", async () => null);
+  const original = grade(path("target", clock.time), "old", clock.time - 2);
+  await store.save(original);
+  const snapshot = await store.exportSnapshot();
+  expect((await home.read()).remediation[0]).toMatchObject({ evidenceId: "old" });
+  const newer = grade(original, "new", clock.time - 1);
+  await store.save(newer);
+  expect(await home.recheckRemediation("target", "reduce", "old"))
+    .toMatchObject({ kind: "updated", item: { evidenceId: "new" } });
+  const question = createPendingQuestion({ question_id: "new", knowledge_point_id: "reduce" });
+  const scheduler = schedulerForProgress(newer);
+  const corrected = correctAnswerKey(newer, question, [right], scheduler, clock.time);
+  await store.save(corrected);
+  expect(await home.recheckRemediation("target", "reduce", "new")).toEqual({ kind: "unavailable" });
+  expect((await home.read()).remediation).toEqual([]);
+  await store.save(voidAttempt(corrected, question, "错误选项", scheduler, clock.time));
+  expect((await home.read()).remediation[0]?.evidenceId).toBe("old");
+  await mastery.resetTopic("target");
+  expect((await home.read()).remediation).toEqual([]);
+  await store.replaceSnapshot(snapshot);
+  expect((await home.read()).remediation[0]?.evidenceId).toBe("old");
+  await mastery.deleteTopic("target");
+  expect(await home.recheckRemediation("target", "reduce", "old")).toEqual({ kind: "unavailable" });
 });

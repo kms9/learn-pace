@@ -1,4 +1,4 @@
-import type { Clock, StoredMessage } from "@learn-pace/infra";
+import type { Clock, StoredMessage, StoredSourceBinding } from "@learn-pace/infra";
 import type { PiDurableRuntime, RuntimeTool } from "@learn-pace/runtime";
 import type { ToolActivity } from "../../chat-turns.js";
 import { hasKnowledgeValue, knowledgeFailure, knowledgeMessages, type KnowledgeDocument, type KnowledgeStatus } from "./provider.js";
@@ -31,31 +31,40 @@ const argsText = (value: unknown) => typeof value === "string" ? value : "";
 const textParameter = { type: "string" };
 
 export function registerKnowledgeTools(runtime: PiDurableRuntime, service: KnowledgeService, scope: AuthorizedKnowledge,
-  choice: KnowledgeChoice, turnId: string, clock: Clock) {
+  choice: KnowledgeChoice, turnId: string, clock: Clock, onQuery?: (query: string, binding: StoredSourceBinding) => Promise<void>,
+  additionalScopes: readonly AuthorizedKnowledge[] = []) {
+  const scopes = new Map([scope, ...additionalScopes].map(item => [item.binding.binding_id, item]));
   const { binding } = scope;
   const ledger = new SourceLedger(binding, turnId, () => clock.nowSeconds());
   const receipts: KnowledgeReceipt[] = [];
-  const folders = new Map<string, string>();
+  const folders = new Map<string, { bindingId: string; folderId: string }>();
   const folderHandles = new Map<string, string>();
-  const pages = new Map<string, { cursor: string; folderId?: string }>();
+  const pages = new Map<string, { cursor: string; bindingId: string; folderId?: string }>();
   const failures = new Set<string>();
   const running = new Map<string, string>();
 
-  function describeDocument(item: KnowledgeDocument) {
+  function describeDocument(item: KnowledgeDocument, binding: StoredSourceBinding) {
     return {
-      kind: item.kind, handleId: ledger.issue(item), title: redactDownloadUrls(item.title), sourceType: item.sourceType,
+      kind: item.kind, handleId: ledger.issue(item, binding), title: redactDownloadUrls(item.title), sourceType: item.sourceType,
     };
   }
 
   function register(tool: KnowledgeToolName, description: string, properties: Record<string, unknown>,
-    required: string[], run: (args: Record<string, unknown>, signal: AbortSignal) => Promise<ToolResult>) {
+    required: string[], run: (args: Record<string, unknown>, signal: AbortSignal, selected: AuthorizedKnowledge) => Promise<ToolResult>) {
+    properties = { ...properties, bindingId: { type: "string", enum: [...scopes.keys()] } };
+    if (scopes.size > 1 && tool !== "knowledge_read") required = [...required, "bindingId"];
     runtime.registerTool({
       name: tool, description, parameters: { type: "object", properties, required, additionalProperties: false },
       privateArgs: true,
       execute: async (args, context) => {
-        const receipt: KnowledgeReceipt = { tool, bindingId: binding.binding_id, status: "started", startedAt: clock.nowSeconds() };
+        const documentBinding = tool === "knowledge_read" ? ledger.handle(argsText(args.handleId))?.bindingId : undefined;
+        const id = argsText(args.bindingId) || documentBinding || (scopes.size === 1 ? binding.binding_id : "");
+        const selected = scopes.get(id);
+        if (!selected || (documentBinding && documentBinding !== id)) return knowledgeFailure("invalid_request");
+        const receipt: KnowledgeReceipt = { tool, bindingId: id, status: "started", startedAt: clock.nowSeconds() };
         receipts.push(receipt);
-        const result = await run(args, context.signal).catch(() => knowledgeFailure(context.signal.aborted ? "cancelled" : "network_error"));
+        const result = await (async () => await service.current(selected)
+          ? run(args, context.signal, selected) : knowledgeFailure("cancelled"))().catch(() => knowledgeFailure(context.signal.aborted ? "cancelled" : "network_error"));
         const success = result.status === "ready" || result.status === "partial";
         receipt.status = success ? "succeeded" : result.status === "cancelled" ? "interrupted" : "failed";
         receipt.resultStatus = result.status;
@@ -69,38 +78,42 @@ export function registerKnowledgeTools(runtime: PiDurableRuntime, service: Knowl
   }
 
   register("knowledge_list", "浏览本轮所选知识库目录。用返回的 folderHandle 或 pageHandle 继续浏览。",
-    { folderHandle: textParameter, pageHandle: textParameter }, [], async (args, signal) => {
+    { folderHandle: textParameter, pageHandle: textParameter }, [], async (args, signal, scope) => {
+      const { binding } = scope;
       const folderHandle = argsText(args.folderHandle);
       const pageHandle = argsText(args.pageHandle);
-      if ((folderHandle && pageHandle) || (folderHandle && !folders.has(folderHandle)) || (pageHandle && !pages.has(pageHandle))) {
+      if ((folderHandle && pageHandle) || (folderHandle && folders.get(folderHandle)?.bindingId !== binding.binding_id) || (pageHandle && pages.get(pageHandle)?.bindingId !== binding.binding_id)) {
         return knowledgeFailure("invalid_request");
       }
       const page = pages.get(pageHandle);
-      const folderId = page?.folderId ?? folders.get(folderHandle);
+      const folderId = page?.folderId ?? folders.get(folderHandle)?.folderId;
       const result = await service.withSource(scope, signal, (provider, signal) =>
         provider.browse({ binding, folderId, cursor: page?.cursor, signal }));
       if (!hasKnowledgeValue(result)) return result;
       const items = result.value.items.map(item => {
-        if (item.kind === "document") return describeDocument(item);
-        const handle = folderHandles.get(item.folderId) ?? turnId + ":folder:" + (folders.size + 1);
-        folders.set(handle, item.folderId);
-        folderHandles.set(item.folderId, handle);
+        if (item.kind === "document") return describeDocument(item, binding);
+        const folderKey = JSON.stringify([binding.binding_id, item.folderId]);
+        const handle = folderHandles.get(folderKey) ?? turnId + ":folder:" + (folders.size + 1);
+        folders.set(handle, { bindingId: binding.binding_id, folderId: item.folderId });
+        folderHandles.set(folderKey, handle);
         return { kind: item.kind, folderHandle: handle, title: redactDownloadUrls(item.title) };
       });
       const next = result.value.nextCursor && turnId + ":page:" + (pages.size + 1);
-      if (next && result.value.nextCursor) pages.set(next, { cursor: result.value.nextCursor, folderId });
+      if (next && result.value.nextCursor) pages.set(next, { cursor: result.value.nextCursor, bindingId: binding.binding_id, folderId });
       return { status: result.status, message: result.message, value: { items, pageHandle: next ?? null } };
     });
 
   register("knowledge_search", "按标题关键词查找文档。高亮可能为空，下一步可用 knowledge_read 阅读。",
-    { query: textParameter }, ["query"], async (args, signal) => {
+    { query: textParameter }, ["query"], async (args, signal, scope) => {
+      const { binding } = scope;
       const query = argsText(args.query).trim();
       if (!query) return knowledgeFailure("invalid_request");
       const result = await service.withSource(scope, signal, (provider, signal) => provider.search({ binding, query, topK: 8, signal }));
+      if (!signal.aborted) await onQuery?.(redactDownloadUrls(query), binding);
       if (!hasKnowledgeValue(result)) return result;
       const sourceIds: string[] = [];
       const items = result.value.items.map(item => {
-        const doc = describeDocument(item);
+        const doc = describeDocument(item, binding);
         const handle = ledger.handle(doc.handleId)!;
         const reserved = item.highlight && ledger.reserve(handle);
         const captured = reserved ? reserved.capture(item.highlight!, "highlight") : undefined;
@@ -113,10 +126,11 @@ export function registerKnowledgeTools(runtime: PiDurableRuntime, service: Knowl
     });
 
   register("knowledge_read", "读取 knowledge_search 或 knowledge_list 在本轮返回的文档 handleId 所指向的原文。",
-    { handleId: textParameter }, ["handleId"], async (args, signal): Promise<ToolResult> => {
+    { handleId: textParameter }, ["handleId"], async (args, signal, scope): Promise<ToolResult> => {
+      const { binding } = scope;
       const handle = ledger.handle(argsText(args.handleId));
       if (!handle) return knowledgeFailure("invalid_request");
-      const existing = ledger.evidence(handle.document.mediaId);
+      const existing = ledger.evidence(handle);
       if (existing?.sourceType !== "highlight" && existing) {
         return { status: "ready", message: "本轮已提供该文档的正文", sourceIds: [existing.sourceId], value: { sourceId: existing.sourceId } };
       }
@@ -134,6 +148,11 @@ export function registerKnowledgeTools(runtime: PiDurableRuntime, service: Knowl
         reserved.release();
       }
     });
+
+  function sourceMetadata() {
+    const used = [...ledger.usedBindings()].map(id => provenanceOf(scopes.get(id)!.binding));
+    return used.length ? { knowledge_provenances: used, ...(used.length === 1 && { knowledge_provenance: used[0] }) } : {};
+  }
 
   const instructions = [
     "你已获得本轮所选知识库的只读工具。按标题搜索，必要时浏览目录定位文档，再读取原文。",
@@ -155,7 +174,7 @@ export function registerKnowledgeTools(runtime: PiDurableRuntime, service: Knowl
     },
     auditMetadata: () => receipts.length || running.size ? { knowledge_receipts: receipts.map(receipt => ({ ...receipt })),
       ...(running.size > 0 && { knowledge_activity: [...running.values()] }),
-      ...(ledger.hasEvidence() && { knowledge_provenance: provenanceOf(binding) }) } : undefined,
+      ...sourceMetadata() } : undefined,
     finalizeTurn: ({ content, status }: Pick<StoredMessage, "content" | "status">) => {
       const validated = ledger.finalize(content);
       if (choice.mode === "kb_only" && !ledger.hasEvidence() && status === "committed") {
@@ -163,7 +182,7 @@ export function registerKnowledgeTools(runtime: PiDurableRuntime, service: Knowl
           (failures.size ? "\n" + [...failures].join("。") : "");
       }
       return { content: validated.content, metadata: {
-        ...(ledger.hasEvidence() && { knowledge_provenance: provenanceOf(binding) }),
+        ...sourceMetadata(),
         ...(validated.citations.length > 0 && { citations: validated.citations }),
       } };
     },

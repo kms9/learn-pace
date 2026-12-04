@@ -104,8 +104,43 @@ it("restores the same card after question registration and before saving the ter
   expect((await restored.mastery.openSession(pathId, session)).cards).toMatchObject([
     { interaction_id: original?.interaction_id, status: "awaiting_input" },
   ]);
-  expect((await restored.home.read()).attention[0]).toMatchObject({ kind: "question", answered: false, sessionId: session });
+  expect(await restored.home.read()).toMatchObject({ attention: [], continuation: {
+    kind: "awaiting_input", source: { sessionId: session, recordId: original?.interaction_id },
+  } });
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("restores an unsubmitted draft in the original card without starting grading", async () => {
+  const { mastery, post, read, session, store, fetch, reopen, card: blankCard } = await setup();
+  const card = await post();
+  const id = card.question.question_id;
+  await expect(mastery.saveAnswerDraft(pathId, "other-session", card.interaction_id, { [id]: "1" })).rejects.toThrow();
+  await Promise.all([
+    mastery.saveAnswerDraft(pathId, session, card.interaction_id, { [id]: "1/" }),
+    mastery.saveAnswerDraft(pathId, session, card.interaction_id, { [id]: "1/2" }),
+  ]);
+  expect((await store.exportSnapshot()).interactions[0]).toMatchObject({
+    draft_answers: { [id]: "1/2" }, status: "awaiting_input", raw_answer: null, submission_id: null,
+  });
+  await store.insertInteraction(blankCard("blank-duplicate", { updated_at: card.updated_at + 100 }));
+  const restored = await reopen();
+  expect(restored.report.pendingRetryCards).toBe(0);
+  expect(restored.report.abandonedDuplicateCards).toBe(1);
+  expect((await restored.home.read()).continuation).toMatchObject({
+    kind: "awaiting_input", source: { sessionId: session, recordId: card.interaction_id },
+  });
+  const sessionCards = (await restored.mastery.openSession(pathId, session)).cards;
+  expect(sessionCards.find(({ interaction_id }) => interaction_id === card.interaction_id)).toMatchObject({
+    interaction_id: card.interaction_id, answers: { [id]: "1/2" },
+  });
+  expect((await read()).quiz_attempts).toHaveLength(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  await restored.mastery.submitAnswer(pathId, session, card.interaction_id, { [id]: "1/2" }, "explicit-submit");
+  const graded = await store.getInteraction(card.interaction_id);
+  expect(graded).toMatchObject({ raw_answer: "1/2", submission_id: "explicit-submit" });
+  expect(graded?.draft_answers).toBeUndefined();
+  expect((await read()).quiz_attempts).toHaveLength(1);
 });
 
 it("retains an answer saved before grading starts and retries it explicitly", async () => {
@@ -118,7 +153,9 @@ it("retains an answer saved before grading starts and retries it explicitly", as
   const restored = await reopen();
   expect(restored.report.pendingRetryCards).toBe(1);
   expect(fetch).toHaveBeenCalledTimes(1);
-  expect((await restored.home.read()).attention[0]).toMatchObject({ kind: "question", answered: true, sessionId: session });
+  expect(await restored.home.read()).toMatchObject({ attention: [], continuation: {
+    kind: "answered", source: { sessionId: session, recordId: card.interaction_id },
+  } });
   expect((await restored.mastery.openSession(pathId, session)).cards[0]).toMatchObject({ answers: { [card.question.question_id]: "1/2" } });
   await restored.mastery.retryAnswer(pathId, session, card.interaction_id);
   expect((await read()).quiz_attempts).toHaveLength(1);

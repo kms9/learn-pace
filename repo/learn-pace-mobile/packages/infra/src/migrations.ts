@@ -4,7 +4,7 @@ interface MigrationDatabase {
   getAllAsync<T>(sql: string): Promise<T[]>;
 }
 
-export const databaseSchemaVersion = 9;
+export const databaseSchemaVersion = 12;
 
 export async function migrateLearningDatabase(db: MigrationDatabase): Promise<void> {
   await db.execAsync("PRAGMA journal_mode = WAL");
@@ -19,7 +19,108 @@ export async function migrateLearningDatabase(db: MigrationDatabase): Promise<vo
   if (version < 6) await migrateV6(db);
   if (version < 7) await migrateV7(db);
   if (version < 8) await migrateV8(db);
-  await migrateV9(db);
+  if (version < 9) await migrateV9(db);
+  if (version < 10) await migrateV10(db);
+  if (version < 11) await migrateV11(db);
+  await migrateV12(db);
+}
+
+async function migrateV12(db: MigrationDatabase): Promise<void> {
+  await db.execAsync("BEGIN IMMEDIATE");
+  try {
+    const version = (await db.getFirstAsync<{ user_version: number }>("PRAGMA user_version"))?.user_version;
+    if (version === 11) await db.execAsync(`
+      ALTER TABLE sessions ADD COLUMN compressed_summary TEXT;
+      ALTER TABLE sessions ADD COLUMN summary_up_to_msg_id TEXT;
+      PRAGMA user_version = 12;
+    `);
+    await db.execAsync("COMMIT");
+  } catch (error) {
+    await db.execAsync("ROLLBACK").catch(() => {});
+    throw error;
+  }
+}
+
+async function migrateV11(db: MigrationDatabase): Promise<void> {
+  await db.execAsync("BEGIN IMMEDIATE");
+  try {
+    const current = (await db.getFirstAsync<{ user_version: number }>("PRAGMA user_version"))?.user_version ?? 0;
+    if (current < 11) await db.execAsync(`
+      CREATE TABLE memory_docs (
+        layer TEXT NOT NULL,
+        doc_key TEXT NOT NULL,
+        content TEXT NOT NULL,
+        updated_at REAL NOT NULL,
+        PRIMARY KEY (layer, doc_key),
+        CHECK ((layer = 'L2' AND doc_key IN ('chat', 'quiz', 'notebook', 'kb')) OR
+               (layer = 'L3' AND doc_key IN ('recent', 'profile', 'scope', 'preferences')))
+      );
+      CREATE TABLE memory_meta (
+        layer TEXT NOT NULL,
+        doc_key TEXT NOT NULL,
+        meta_json TEXT NOT NULL,
+        updated_at REAL NOT NULL,
+        PRIMARY KEY (layer, doc_key),
+        CHECK ((layer = 'L2' AND doc_key IN ('chat', 'quiz', 'notebook', 'kb')) OR
+               (layer = 'L3' AND doc_key IN ('recent', 'profile', 'scope', 'preferences')))
+      );
+      CREATE TABLE memory_snapshots (
+        surface TEXT PRIMARY KEY NOT NULL CHECK (surface IN ('chat', 'quiz', 'notebook', 'kb')),
+        state_json TEXT NOT NULL,
+        updated_at REAL NOT NULL
+      );
+      CREATE TABLE memory_snapshot_changes (
+        change_id TEXT PRIMARY KEY NOT NULL,
+        surface TEXT NOT NULL CHECK (surface IN ('chat', 'quiz', 'notebook', 'kb')),
+        kind TEXT NOT NULL CHECK (kind IN ('added', 'modified', 'removed')),
+        entity_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        prev_fingerprint TEXT,
+        new_fingerprint TEXT,
+        created_at REAL NOT NULL
+      );
+      CREATE INDEX memory_changes_by_surface ON memory_snapshot_changes (surface, created_at DESC, change_id);
+      CREATE TABLE memory_traces (
+        trace_id TEXT PRIMARY KEY NOT NULL,
+        surface TEXT NOT NULL CHECK (surface IN ('chat', 'kb')),
+        kind TEXT NOT NULL CHECK (kind = 'query' OR (surface = 'chat' AND kind = 'preference_stated')),
+        payload_json TEXT NOT NULL,
+        session_id TEXT,
+        turn_id TEXT,
+        created_at REAL NOT NULL
+      );
+      CREATE INDEX memory_traces_by_surface ON memory_traces (surface, created_at DESC, trace_id);
+      CREATE INDEX memory_traces_by_time ON memory_traces (created_at DESC, trace_id);
+      PRAGMA user_version = 11;
+    `);
+    await db.execAsync("COMMIT");
+  } catch (error) {
+    await db.execAsync("ROLLBACK").catch(() => {});
+    throw error;
+  }
+}
+
+async function migrateV10(db: MigrationDatabase): Promise<void> {
+  await db.execAsync("BEGIN IMMEDIATE");
+  try {
+    const current = (await db.getFirstAsync<{ user_version: number }>("PRAGMA user_version"))?.user_version ?? 0;
+    if (current < 10) await db.execAsync(`
+      CREATE TABLE personas (
+        persona_id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        instructions TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+      );
+      ALTER TABLE sessions ADD COLUMN persona_id TEXT;
+      PRAGMA user_version = 10;
+    `);
+    await db.execAsync("COMMIT");
+  } catch (error) {
+    await db.execAsync("ROLLBACK").catch(() => {});
+    throw error;
+  }
 }
 
 function skillTableSchema(name: "skills" | "skills_v9"): string {

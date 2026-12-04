@@ -18,6 +18,10 @@ import { SkillService } from "./extensions/skills/skill-service.js";
 import { TurnExtensionResolver } from "./extensions/turn-scope/index.js";
 import { KnowledgeService } from "./extensions/knowledge/knowledge-service.js";
 import { assistantNameSetting, maxAssistantNameLength, normalizeAssistantName, readAssistantName } from "./assistant-name.js";
+import { MemoryRunController, modelMemoryCompletion } from "./memory/consolidator.js";
+import { MemorySuggestionsService } from "./memory/suggestions.js";
+import { memorySuggestionsKey } from "@learn-pace/domain";
+import { MemoryService } from "./memory/service.js";
 export { ModelSettingsError, type PublicModelSettings } from "./model-settings.js";
 
 export interface BootstrapSnapshot {
@@ -29,7 +33,7 @@ export interface BootstrapSnapshot {
 }
 
 type ProbeResult = { ok: true; elapsedMs: number } | { ok: false; message: string };
-type BootstrapTransport = { makeId: () => string; fetch?: typeof globalThis.fetch };
+type BootstrapTransport = { makeId: () => string; fetch?: typeof globalThis.fetch; randomBytes?: (length: number) => Uint8Array };
 
 function probeFailure(runtimeError: string | undefined): string {
   const status = /^DeepSeek request failed \(HTTP ([45]\d{2})\)$/.exec(runtimeError ?? "")?.[1];
@@ -42,6 +46,7 @@ export class AppBootstrapService {
   private mastery?: MasterySessionService;
   private reminders?: ReviewReminderService;
   private knowledge?: KnowledgeService;
+  private memory?: { service: MemoryService; runs: MemoryRunController; suggestions: MemorySuggestionsService };
   private readonly restoreGate: RestoreGate;
   constructor(
     private readonly store: AppStore,
@@ -56,9 +61,38 @@ export class AppBootstrapService {
   createBackupRestoreService(appVersion: string, sha256: BackupDigest, clock = systemClock): BackupRestoreService {
     return new BackupRestoreService(this.store, this.secrets, { appVersion, sha256, clock, makeId: this.transport.makeId },
       () => {
+        const previousMemory = this.memory;
+        if (previousMemory) {
+          previousMemory.runs.invalidate();
+          previousMemory.suggestions.afterRestore();
+          this.memory = undefined;
+          this.createMemoryServices(previousMemory.service.clock);
+        }
         this.knowledge?.invalidateAll();
         this.reminders?.afterLearningChange(false);
       });
+  }
+
+  createMemoryServices(clock = systemClock) {
+    if (this.memory) return this.memory;
+    const service = new MemoryService(this.store, clock, this.createKnowledgeService(clock), this.transport.randomBytes,
+      () => suggestions.invalidate());
+    const suggestions: MemorySuggestionsService = new MemorySuggestionsService(this.store, service, () => this.getModelConfig(), this.transport.fetch);
+    const runs = new MemoryRunController(service, modelMemoryCompletion(this.transport.fetch), async requested => {
+      const configs = await this.memoryModelConfigs();
+      return (requested ? configs.find(config => config.model === requested) : configs[0]) ?? null;
+    });
+    this.memory = { service, runs, suggestions };
+    return this.memory;
+  }
+
+  private async memoryModelConfigs() {
+    const current = await this.getModelConfig();
+    return current ? [current] : [];
+  }
+
+  async listAvailableMemoryModels() {
+    return (await this.memoryModelConfigs()).map(({ model }) => ({ modelId: model, label: model }));
   }
 
   createReviewReminderService(platform: NotificationSchedulerPort, clock = systemClock): ReviewReminderService {
@@ -120,11 +154,13 @@ export class AppBootstrapService {
 
   createLf01ChatService(clock = systemClock): Lf01ChatService {
     return new Lf01ChatService(this.store, clock, this.transport.makeId, () => this.getModelConfig(), this.transport.fetch,
-      this.restoreGate, new TurnExtensionResolver(this.store), this.createKnowledgeService(clock));
+      this.restoreGate, new TurnExtensionResolver(this.store), this.createKnowledgeService(clock),
+      () => this.createMemoryServices(clock).service);
   }
 
   createKnowledgeService(clock = systemClock): KnowledgeService {
-    return this.knowledge ??= new KnowledgeService(this.store, this.secrets, clock, this.transport.makeId, this.transport.fetch);
+    return this.knowledge ??= new KnowledgeService(this.store, this.secrets, clock, this.transport.makeId, this.transport.fetch,
+      () => this.memory?.suggestions.invalidate() ?? this.store.deleteSetting(memorySuggestionsKey));
   }
 
   createSkillService(clock = systemClock): SkillService {
@@ -134,7 +170,7 @@ export class AppBootstrapService {
   createMasterySessionService(clock = systemClock): MasterySessionService {
     return this.mastery ??= new MasterySessionService(
       this.store, clock, this.transport.makeId, () => this.getModelConfig(), this.transport.fetch, this.restoreGate,
-      (requestPermission) => this.reminders?.afterLearningChange(requestPermission),
+      (requestPermission) => this.reminders?.afterLearningChange(requestPermission), this.createKnowledgeService(clock), () => this.createMemoryServices(clock).service,
     );
   }
 

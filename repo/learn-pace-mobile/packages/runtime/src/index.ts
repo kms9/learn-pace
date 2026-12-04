@@ -4,6 +4,7 @@ export { deepSeekOfficialDefaults, loadModelConfigFromEnv, requestModelId, type 
 export { PiDurableRuntime, type RegisterQuestionHandler, type RuntimeTool } from "./pi-durable-runtime.js";
 export { gradeQualitatively, type QualitativeGradingRequest, type QualitativeGrade } from "./qualitative-grading.js";
 export { generateQuickCheck, QuickCheckGenerationError, type QuickCheckRequest, type GeneratedQuickCheck } from "./quick-check.js";
+export { streamTextCompletion, type TextCompletionRequest } from "./text-completion.js";
 
 export type RuntimeEvent =
   | { type: "text_delta"; delta: string }

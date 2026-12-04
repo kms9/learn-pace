@@ -1,5 +1,6 @@
 import { createLearningProgress, createPendingQuestion } from "@learn-pace/domain";
 import { describe, expect, it } from "vitest";
+import { FaultInjectingAppStore } from "../testing/fault-store.js";
 import { SubmissionConflictError, VersionConflictError, type AppStore, type DatabaseSnapshot, type StoredDomainEvent,
   type StoredInteraction, type StoredKnowledgeCard, type StoredSkill, type StoredSkillRevision, type StoredSkillBinding,
   type StoredProviderConnection, type StoredSourceBinding } from "../index.js";
@@ -34,13 +35,23 @@ const connection: StoredProviderConnection = { connection_id: "ima-fixture", pro
 const source: StoredSourceBinding = { binding_id: "library", connection_id: connection.connection_id, provider: "ima",
   remote_kb_id: "remote", name: "测试库", description: "", base_type: "个人知识库", role_type: "创建者",
   writable: 0, enabled: 1, created_at: 1, updated_at: 1 };
+const persona = { persona_id: "custom:one", name: "自定义", summary: "", instructions: "先总结", created_at: 1, updated_at: 2 };
+const memory = {
+  memory_docs: [{ layer: "L2", doc_key: "chat", content: "# 问答记忆", updated_at: 2 }],
+  memory_meta: [{ layer: "L2", doc_key: "chat", meta_json: '{"version":2}', updated_at: 2 }],
+  memory_snapshots: [{ surface: "chat", state_json: "{}", updated_at: 2 }],
+  memory_snapshot_changes: [{ change_id: "change", surface: "chat", kind: "added", entity_id: "session",
+    label: "历史问答", prev_fingerprint: null, new_fingerprint: "78901abf78901abf", created_at: 2 }],
+  memory_traces: [{ trace_id: "chat:00000000000000000000000001", surface: "chat", kind: "query",
+    payload_json: '{"query":"分数"}', session_id: "session", turn_id: null, created_at: 2 }],
+} satisfies Pick<DatabaseSnapshot, Extract<keyof DatabaseSnapshot, `memory_${string}`>>;
 
 export function testTransactionalStore(open: () => Promise<AppStore>) {
   describe("transactional store", () => {
-    it("exports all thirteen tables and replaces them in one transaction with its callback", async () => {
+    it("exports all nineteen tables and replaces them in one transaction with its callback", async () => {
       const store = await open();
       const session = { session_id: "study", kind: "mastery", path_id: "path", mode: "study" as const,
-        title: "分数", model_id: null, created_at: 1, updated_at: 1 };
+        title: "分数", model_id: null, persona_id: persona.persona_id, compressed_summary: null, summary_up_to_msg_id: null, created_at: 1, updated_at: 1 };
       const full: DatabaseSnapshot = {
         settings: [{ name: "scene", value: "free" }],
         learning_progress: [{ progress: { ...createLearningProgress({ book_id: "path" }), version: 2 }, status: "active" }],
@@ -52,7 +63,8 @@ export function testTransactionalStore(open: () => Promise<AppStore>) {
         domain_events: [event, { ...event, event_id: "earlier-clock", created_at: 1 }],
         knowledge_cards: [knowledge, { ...knowledge, card_id: "removed", deleted_at: 4 }],
         skills: [skill], skill_revisions: [revision], skill_bindings: [binding],
-        provider_connections: [connection], source_bindings: [source],
+        provider_connections: [connection], source_bindings: [source], personas: [persona],
+        ...memory,
       };
       await store.replaceSnapshot(full);
       expect(await store.exportSnapshot()).toEqual(full);
@@ -60,7 +72,8 @@ export function testTransactionalStore(open: () => Promise<AppStore>) {
 
       const empty: DatabaseSnapshot = { settings: [], learning_progress: [], sessions: [], messages: [],
         session_threads: [], interactions: [], domain_events: [], knowledge_cards: [],
-        skills: [], skill_revisions: [], skill_bindings: [], provider_connections: [], source_bindings: [] };
+        skills: [], skill_revisions: [], skill_bindings: [], provider_connections: [], source_bindings: [], personas: [],
+        memory_docs: [], memory_meta: [], memory_snapshots: [], memory_snapshot_changes: [], memory_traces: [] };
       await expect(store.replaceSnapshot(empty, async (tx) => {
         expect(await tx.exportSnapshot()).toEqual(empty);
         await tx.writeSetting("during", "callback");
@@ -68,9 +81,77 @@ export function testTransactionalStore(open: () => Promise<AppStore>) {
       })).rejects.toThrow("rollback callback");
       expect(await store.exportSnapshot()).toEqual(full);
       await expect(store.replaceSnapshot({ ...empty, interactions: [card, card] })).rejects.toThrow();
+      const [trace] = memory.memory_traces;
+      if (!trace) throw new Error("缺少 Trace 测试数据");
+      await expect(store.replaceSnapshot({ ...empty, memory_traces: [trace, trace] })).rejects.toThrow();
       expect(await store.exportSnapshot()).toEqual(full);
       await store.replaceSnapshot(empty, (tx) => tx.writeSetting("during", "callback"));
       expect(await store.exportSnapshot()).toEqual({ ...empty, settings: [{ name: "during", value: "callback" }] });
+    });
+
+    it("记忆文档、元数据和 Trace 同事务回滚，清理按 surface 隔离", async () => {
+      const store = await open();
+      const [doc] = memory.memory_docs;
+      const [meta] = memory.memory_meta;
+      const [trace] = memory.memory_traces;
+      const [change] = memory.memory_snapshot_changes;
+      const [snapshot] = memory.memory_snapshots;
+      if (!doc || !meta || !trace || !change || !snapshot) throw new Error("缺少记忆测试数据");
+      const key = { layer: "L2", docKey: "chat" } as const;
+      const record = async (tx: AppStore) => {
+        await tx.saveMemoryDoc(doc);
+        await tx.saveMemoryMeta(meta);
+        await tx.saveMemorySnapshot(snapshot);
+        await tx.appendMemoryChange(change);
+        await tx.appendMemoryTrace(trace);
+      };
+      const fault = new FaultInjectingAppStore(store);
+      fault.injectNext("appendMemoryTrace", "after");
+      await expect(fault.store.runInTransaction(record)).rejects.toThrow("appendMemoryTrace");
+      expect(await store.getMemoryDoc(key)).toBeNull();
+      expect(await store.getMemoryMeta(key)).toBeNull();
+      expect(await store.getMemorySnapshot("chat")).toBeNull();
+      expect(await store.listMemoryChanges()).toEqual([]);
+      expect(await store.listMemoryTraces()).toEqual([]);
+      await store.runInTransaction(record);
+      expect(await store.getMemoryDoc(key)).toEqual(doc);
+      expect(await store.getMemoryMeta(key)).toEqual(meta);
+      const kbTrace = { ...trace, trace_id: "kb:00000000000000000000000002", surface: "kb" as const, created_at: 3 };
+      await store.appendMemoryTrace(kbTrace);
+      expect(await store.listMemoryTraces(undefined, 3)).toEqual([kbTrace]);
+      expect(await store.listMemoryTraces("chat", 2)).toEqual([trace]);
+      await store.runInTransaction(async (tx) => {
+        await tx.deleteMemoryDoc(key);
+        await tx.deleteMemoryMeta(key);
+        await tx.clearMemoryChanges("chat");
+        await tx.clearMemoryTraces("chat");
+      });
+      expect(await store.exportSnapshot()).toMatchObject({
+        memory_docs: [], memory_meta: [], memory_snapshots: [snapshot], memory_snapshot_changes: [], memory_traces: [kbTrace],
+      });
+    });
+
+    it("updates persona selection independently of session updates and rolls back persona changes", async () => {
+      const store = await open();
+      const session = { session_id: "style", kind: "lf01", path_id: null, mode: null,
+        title: "风格选择", model_id: null, persona_id: null, created_at: 1, updated_at: 1 };
+      await store.saveSession(session);
+      await store.savePersona(persona);
+      await store.setSessionPersona(session.session_id, persona.persona_id);
+      await store.saveSession({ ...session, model_id: "flash" });
+      await store.updateSession({ ...session, title: "新标题" });
+      expect((await store.getSession(session.session_id))?.persona_id).toBe(persona.persona_id);
+      await expect(store.runInTransaction(async (tx) => {
+        await tx.deletePersona(persona.persona_id);
+        await tx.setSessionPersona(session.session_id, null);
+        throw new Error("rollback");
+      })).rejects.toThrow("rollback");
+      expect(await store.getPersona(persona.persona_id)).toEqual(persona);
+      expect((await store.getSession(session.session_id))?.persona_id).toBe(persona.persona_id);
+      await store.setSessionPersona(session.session_id, null);
+      await store.deletePersona(persona.persona_id);
+      expect(await store.listPersonas()).toEqual([]);
+      expect((await store.getSession(session.session_id))?.persona_id).toBeNull();
     });
 
     it("enforces source identity and deletes bindings with their connection", async () => {

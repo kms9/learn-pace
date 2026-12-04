@@ -44,6 +44,12 @@ vi.mock("expo-sqlite", () => ({
   }),
 }));
 
+function removeMemoryTables(): void {
+  db.exec("ALTER TABLE sessions DROP COLUMN compressed_summary; ALTER TABLE sessions DROP COLUMN summary_up_to_msg_id;");
+  db.exec(`DROP TABLE memory_docs; DROP TABLE memory_meta; DROP TABLE memory_snapshots;
+    DROP TABLE memory_snapshot_changes; DROP TABLE memory_traces;`);
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "learn-pace-migration-"));
   db = new DatabaseSync(join(dir, "learn-pace.db"));
@@ -68,18 +74,19 @@ it("keeps the SQL version column synchronized with the stored progress JSON", as
     .toEqual({ version: 7, json_version: 7 });
 });
 
-it("opens a new WAL database and round-trips the v9 repositories", async () => {
+it("opens a new WAL database and round-trips the v12 repositories", async () => {
   const store = await ExpoLearningStore.open();
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
   expect(await store.inspect()).toMatchObject({ journalMode: "wal", paths: 0 });
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all()
     .map((row) => row.name)).toEqual([
-    "domain_events", "interactions", "knowledge_cards", "learning_progress", "messages", "provider_connections",
+    "domain_events", "interactions", "knowledge_cards", "learning_progress", "memory_docs", "memory_meta",
+    "memory_snapshot_changes", "memory_snapshots", "memory_traces", "messages", "personas", "provider_connections",
     "session_threads", "sessions", "settings", "skill_bindings", "skill_revisions", "skills", "source_bindings",
   ]);
   const session = {
     session_id: "s", kind: "chat", path_id: null, mode: null, title: "Ratios",
-    model_id: null, created_at: 1, updated_at: 1,
+    model_id: null, persona_id: null, compressed_summary: null, summary_up_to_msg_id: null, created_at: 1, updated_at: 1,
   };
   await store.saveSession(session);
   await store.saveSession({ ...session, session_id: "child", kind: "thread", updated_at: 3 });
@@ -149,12 +156,13 @@ it.each([0, 1])("migrates populated v%s data and resumes a partial migration", a
   expect(await reopened.listPathSummaries()).toEqual([
     { path_id: "old", name: "Renamed", status: "draft", updated_at: 200 },
   ]);
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
 });
 
-it.each([false, true])("preserves v2 threads during upgrade to v9 (partial=%s)", async (partial) => {
+it.each([false, true])("preserves v2 threads during upgrade to v12 (partial=%s)", async (partial) => {
   db.exec(`
     PRAGMA user_version = 2;
+    CREATE TABLE sessions (session_id TEXT NOT NULL PRIMARY KEY);
     CREATE TABLE learning_progress (path_id TEXT PRIMARY KEY NOT NULL, progress TEXT NOT NULL);
     CREATE TABLE session_threads (
       thread_id TEXT PRIMARY KEY NOT NULL, parent_session_id TEXT NOT NULL, source_message_id TEXT NOT NULL,
@@ -173,12 +181,13 @@ it.each([false, true])("preserves v2 threads during upgrade to v9 (partial=%s)",
     selection_start: partial ? 3 : null, selection_end: null, detached_at: null,
   });
   expect(await (await ExpoLearningStore.open()).getThread("child")).toEqual(await store.getThread("child"));
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
 });
 
-it("migrates a populated v3 interaction table to v9", async () => {
+it("migrates a populated v3 interaction table to v10", async () => {
   db.exec(`
     PRAGMA user_version = 3;
+    CREATE TABLE sessions (session_id TEXT NOT NULL PRIMARY KEY);
     CREATE TABLE learning_progress (path_id TEXT PRIMARY KEY NOT NULL, progress TEXT NOT NULL);
     CREATE TABLE interactions (interaction_id TEXT PRIMARY KEY NOT NULL, path_id TEXT NOT NULL,
       session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
@@ -192,7 +201,7 @@ it("migrates a populated v3 interaction table to v9", async () => {
       .run(status, status, JSON.stringify(question), `sub-${status}`);
   }
   const store = await ExpoLearningStore.open();
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
   for (const status of ["awaiting_input", "answered", "graded"]) {
     expect(await (await ExpoLearningStore.open()).getInteraction(status)).toMatchObject({
       status, question, raw_answer: "raw", submission_id: `sub-${status}`,
@@ -209,6 +218,7 @@ it("migrates a populated v3 interaction table to v9", async () => {
 it("upgrades v4 in place, preserves old messages and keeps the latest duplicate submission", async () => {
   db.exec(`
     PRAGMA user_version = 4;
+    CREATE TABLE sessions (session_id TEXT NOT NULL PRIMARY KEY);
     CREATE TABLE learning_progress (
       path_id TEXT PRIMARY KEY NOT NULL, progress TEXT NOT NULL, name TEXT, status TEXT, updated_at REAL
     );
@@ -237,7 +247,7 @@ it("upgrades v4 in place, preserves old messages and keeps the latest duplicate 
   db.exec("DROP TRIGGER fail_dedup");
   await ExpoLearningStore.open();
   const reopened = await ExpoLearningStore.open();
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
   expect(await reopened.get("p")).toEqual(progress);
   expect(db.prepare("SELECT path_id, version FROM learning_progress ORDER BY path_id").all()).toEqual([
     { path_id: "legacy", version: 0 }, { path_id: "p", version: 7 },
@@ -281,8 +291,9 @@ it.each(["expo", "memory"])("round-trips staged group answers and grades with %s
 it("atomically upgrades v5 to v6 and rolls back table, index and version on failure", async () => {
   const preexisting = await ExpoLearningStore.open();
   await preexisting.writeSetting("v5", "旧数据");
+  removeMemoryTables();
   db.exec(`DROP TABLE skill_bindings; DROP TABLE skill_revisions; DROP TABLE skills;
-    DROP TABLE knowledge_cards; PRAGMA user_version = 5;`);
+    DROP TABLE knowledge_cards; DROP TABLE personas; ALTER TABLE sessions DROP COLUMN persona_id; PRAGMA user_version = 5;`);
   const connection = sqliteConnection(db);
   await expect(migrateLearningDatabase({ ...connection, execAsync: async (sql) => {
     await connection.execAsync(sql);
@@ -292,17 +303,18 @@ it("atomically upgrades v5 to v6 and rolls back table, index and version on fail
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'knowledge_cards%'").all()).toEqual([]);
   expect(await preexisting.readSetting("v5")).toBe("旧数据");
   const migrated = await ExpoLearningStore.open();
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
   expect(await migrated.listKnowledgeCards()).toEqual([]);
   expect(await migrated.readSetting("v5")).toBe("旧数据");
 });
 
 it("atomically upgrades v6 to v7 and preserves existing data after a partial migration failure", async () => {
   await ExpoLearningStore.open();
+  removeMemoryTables();
   db.exec(`DROP TABLE skill_bindings; DROP TABLE skill_revisions; DROP TABLE skills;
     INSERT INTO knowledge_cards (card_id, source_kind, title, content, created_at, updated_at)
       VALUES ('card', 'chat', '比例', '旧资料', 1, 1);
-    PRAGMA user_version = 6;`);
+    DROP TABLE personas; ALTER TABLE sessions DROP COLUMN persona_id; PRAGMA user_version = 6;`);
   const connection = sqliteConnection(db);
   await expect(migrateLearningDatabase({ ...connection, execAsync: async (sql) => {
     if (!sql.includes("CREATE TABLE IF NOT EXISTS skill_revisions")) return connection.execAsync(sql);
@@ -316,7 +328,7 @@ it("atomically upgrades v6 to v7 and preserves existing data after a partial mig
     .toMatchObject({ content: "旧资料" });
 
   const store = await ExpoLearningStore.open();
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE 'skill%' ORDER BY name").all())
     .toEqual([{ name: "skill_bindings_by_scope" }, { name: "skill_revisions_by_skill" }, { name: "skills_origin_unique" }]);
   expect(await store.listKnowledgeCards()).toMatchObject([{ card_id: "card", content: "旧资料" }]);
@@ -325,7 +337,8 @@ it("atomically upgrades v6 to v7 and preserves existing data after a partial mig
 it("rolls back v8 DDL and preserves v7 data after an interrupted upgrade", async () => {
   const old = await ExpoLearningStore.open();
   await old.writeSetting("v7", "旧数据");
-  db.exec("DROP TABLE source_bindings; DROP TABLE provider_connections; PRAGMA user_version = 7;");
+  removeMemoryTables();
+  db.exec("DROP TABLE source_bindings; DROP TABLE provider_connections; DROP TABLE personas; ALTER TABLE sessions DROP COLUMN persona_id; PRAGMA user_version = 7;");
   const connection = sqliteConnection(db);
   await expect(migrateLearningDatabase({ ...connection, execAsync: async (sql) => {
     const secondTable = sql.indexOf("CREATE TABLE IF NOT EXISTS source_bindings");
@@ -336,7 +349,7 @@ it("rolls back v8 DDL and preserves v7 data after an interrupted upgrade", async
   expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 7 });
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'provider_connections'").get()).toBeUndefined();
   const restored = await ExpoLearningStore.open();
-  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 9 });
+  expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 12 });
   expect(await restored.readSetting("v7")).toBe("旧数据");
   expect(await restored.listProviderConnections()).toEqual([]);
   expect(await restored.listSourceBindings()).toEqual([]);
@@ -360,6 +373,8 @@ it("upgrades a v8 skills table atomically and retains its existing sources, revi
     raw_bytes: 2, instructions_chars: 0, created_at: 1 });
   await old.saveSkillBinding({ skill_id: "old", scope: "lf01", enabled: 1, updated_at: 1 });
   const before = await old.exportSnapshot();
+  removeMemoryTables();
+  db.exec("DROP TABLE personas; ALTER TABLE sessions DROP COLUMN persona_id;");
 
   const connection = sqliteConnection(db);
   await expect(migrateLearningDatabase({ ...connection, execAsync: async (sql) => {
@@ -367,11 +382,83 @@ it("upgrades a v8 skills table atomically and retains its existing sources, revi
     if (sql.includes("ALTER TABLE skills_v9")) throw new Error("injected v9 migration failure");
   } })).rejects.toThrow("injected v9 migration failure");
   expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 8 });
-  expect(await old.exportSnapshot()).toEqual(before);
+  expect(await old.listSkills()).toEqual(before.skills);
+  expect(await old.getSkillRevision(skill.skill_id, "revision")).toEqual(before.skill_revisions[0]);
 
   const store = await ExpoLearningStore.open();
   expect(await store.exportSnapshot()).toEqual(before);
   await store.saveSkill({ ...skill, skill_id: "market", name: "market", origin_kind: "registry",
     origin_locator: "eduhub:teacher/market", source_url: "https://eduhub.deeptutor.info/skills/market", pinned_ref: "1.0.0" });
   expect(await store.getSkill("market")).toMatchObject({ origin_kind: "registry", pinned_ref: "1.0.0" });
+});
+
+it("rolls back the v10 table and session column on failure, then upgrades the same v9 data", async () => {
+  const store = await ExpoLearningStore.open();
+  const session = { session_id: "legacy-session", kind: "lf01", path_id: null, mode: null,
+    title: "问答原稿", model_id: null, created_at: 1, updated_at: 2 };
+  await store.saveSession(session);
+  await store.writeSetting("v9", "原设置");
+  const original = await store.exportSnapshot();
+  removeMemoryTables();
+  db.exec("DROP TABLE personas; ALTER TABLE sessions DROP COLUMN persona_id; PRAGMA user_version = 9;");
+  const version9Tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all();
+  const before = db.prepare("SELECT * FROM sessions").get();
+  const connection = sqliteConnection(db);
+  await expect(migrateLearningDatabase({ ...connection, execAsync: async (sql) => {
+    await connection.execAsync(sql);
+    if (sql.includes("ALTER TABLE sessions ADD COLUMN persona_id")) throw new Error("injected v10 migration failure");
+  } })).rejects.toThrow("injected v10 migration failure");
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all()).toEqual(version9Tables);
+  expect(db.prepare("SELECT * FROM sessions").get()).toEqual(before);
+  expect(await (await ExpoLearningStore.open()).exportSnapshot()).toEqual(original);
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+  expect((await (await ExpoLearningStore.open()).getSession(session.session_id))?.persona_id).toBeNull();
+});
+
+it("回滚 v11 的部分建表与索引，然后从同一份 v10 数据升级", async () => {
+  const store = await ExpoLearningStore.open();
+  const persona = { persona_id: "custom:old", name: "原风格", summary: "", instructions: "先讲例子",
+    created_at: 1, updated_at: 2 };
+  await store.savePersona(persona);
+  await store.saveSession({ session_id: "before-v11", kind: "lf01", path_id: null, mode: null,
+    title: "既有问答", model_id: null, persona_id: persona.persona_id, created_at: 1, updated_at: 2 });
+  await store.save(createLearningProgress({ book_id: "learn-v10", name: "分数" }));
+  const original = await store.exportSnapshot();
+  removeMemoryTables();
+  db.exec("PRAGMA user_version = 10");
+  const connection = sqliteConnection(db);
+  await expect(migrateLearningDatabase({ ...connection, execAsync: async (sql) => {
+    const cutoff = sql.indexOf("CREATE TABLE memory_traces");
+    if (cutoff < 0) return connection.execAsync(sql);
+    await connection.execAsync(sql.slice(0, cutoff));
+    throw new Error("v11 中途故障");
+  } })).rejects.toThrow("v11 中途故障");
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 10 });
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'memory_*'").all()).toEqual([]);
+  expect(await store.getPersona(persona.persona_id)).toEqual(persona);
+  expect(await (await ExpoLearningStore.open()).exportSnapshot()).toEqual(original);
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'memory_*' AND type = 'index' ORDER BY name").all())
+    .toEqual([{ name: "memory_changes_by_surface" }, { name: "memory_traces_by_surface" }, { name: "memory_traces_by_time" }]);
+});
+
+it("v12 中途故障保留 v11，重试后读回相同快照", async () => {
+  const store = await ExpoLearningStore.open();
+  await store.saveSession({ session_id: "tutor", kind: "mastery", path_id: "p", mode: "study",
+    title: "历史", model_id: null, created_at: 1, updated_at: 1 });
+  const original = await store.exportSnapshot();
+  db.exec("ALTER TABLE sessions DROP COLUMN compressed_summary; ALTER TABLE sessions DROP COLUMN summary_up_to_msg_id; PRAGMA user_version=11;");
+  const connection = sqliteConnection(db);
+  await expect(migrateLearningDatabase({ ...connection, execAsync: async (sql) => {
+    const second = sql.indexOf("ALTER TABLE sessions ADD COLUMN summary_up_to_msg_id");
+    if (second < 0) return connection.execAsync(sql);
+    await connection.execAsync(sql.slice(0, second));
+    throw new Error("v12 故障");
+  } })).rejects.toThrow("v12 故障");
+  expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 11 });
+  expect(db.prepare("PRAGMA table_info(sessions)").all().some(row => row.name === "compressed_summary")).toBe(false);
+  expect(await (await ExpoLearningStore.open()).exportSnapshot()).toEqual(original);
+  await store.setMasterySummary("tutor", "摘要", "a");
+  expect((await store.exportSnapshot()).sessions[0]).toMatchObject({ compressed_summary: "摘要", summary_up_to_msg_id: "a" });
 });

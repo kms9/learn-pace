@@ -1,14 +1,16 @@
-import { AppBootstrapService, KnowledgeCardService, LearningHomeService, MistakeReviewService, type BackupRestoreService, type BootstrapSnapshot, type Lf01ChatService,
-  type KnowledgeService, type MasterySessionService, type ReviewReminderService, type SkillService } from "@learn-pace/app-host";
+import { LearnerAccountProfileService, AppBootstrapService, KnowledgeCardService, LearnerPreferencesService, LearningHomeService, MistakeReviewService, PersonaService, type BackupRestoreService, type BootstrapSnapshot, type Lf01ChatService,
+  type KnowledgeService, type MasterySessionService, type MemoryRunController, type MemoryService, type MemorySuggestionsService,
+  type ReviewReminderService, type SkillService } from "@learn-pace/app-host";
 import { systemClock, type Clock } from "@learn-pace/infra";
 import { ExpoLearningStore, expoSecretStore } from "@learn-pace/infra/expo";
 import Constants from "expo-constants";
-import { randomUUID } from "expo-crypto";
+import { getRandomBytes, randomUUID } from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
 import { useRootNavigationState, useRouter } from "expo-router";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, AppState, Button, StyleSheet, Text, View } from "react-native";
 import { colors, spacing } from "../theme";
+import { NetworkStatus } from "./NetworkStatus";
 import mobileConfig from "../../app.json";
 import { sha256Backup } from "../backup-io";
 import { observeReviewNotificationTaps, reviewNotifications } from "../notifications";
@@ -18,12 +20,20 @@ type AppContextValue = {
   chat: Lf01ChatService;
   mastery: MasterySessionService;
   learningHome: LearningHomeService;
+  learnerPreferences: LearnerPreferencesService;
+  accountProfile: LearnerAccountProfileService;
+  personas: PersonaService;
   backup: BackupRestoreService;
   reminders: ReviewReminderService;
   knowledgeCards: KnowledgeCardService;
   knowledge: KnowledgeService;
   mistakes: MistakeReviewService;
   skills: SkillService;
+  suggestions: MemorySuggestionsService;
+  online: boolean;
+  suggestedDraft: { current: string | undefined };
+  memory: MemoryService;
+  memoryRuns: MemoryRunController;
   clock: Clock;
   devClock?: { days: number; setDays: (days: number) => void };
   snapshot: BootstrapSnapshot;
@@ -44,10 +54,12 @@ function openStorage(): Promise<ExpoLearningStore> {
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<Omit<AppContextValue, "clock" | "devClock" | "restart"> | null>(null);
+  const [data, setData] = useState<Omit<AppContextValue, "clock" | "devClock" | "restart" | "online" | "suggestedDraft"> | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const offset = useRef(0);
+  const [online, setOnline] = useState(false);
+  const suggestedDraft = useRef<string | undefined>(undefined);
   const [days, setDays] = useState(0);
   const [clock] = useState<Clock>(() => __DEV__
     ? { nowSeconds: () => systemClock.nowSeconds() + offset.current * 86_400 }
@@ -64,25 +76,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const store = await openStorage();
       const service = new AppBootstrapService(store, expoSecretStore, {
         makeId: randomUUID,
+        randomBytes: getRandomBytes,
         fetch: expoFetch as unknown as typeof globalThis.fetch,
       });
       await service.recoverOnStartup(clock);
       const chat = service.createLf01ChatService(clock);
       const mastery = service.createMasterySessionService(clock);
       const learningHome = new LearningHomeService(store, clock);
+      const learnerPreferences = new LearnerPreferencesService(store, clock);
+      const accountProfile = new LearnerAccountProfileService(store, clock);
+      const personas = new PersonaService(store, randomUUID, clock);
       const backup = service.createBackupRestoreService(Constants.expoConfig?.version ?? mobileConfig.expo.version, sha256Backup);
       const reminders = service.createReviewReminderService(reviewNotifications, clock);
       const knowledgeCards = new KnowledgeCardService(store, clock, randomUUID);
       const knowledge = service.createKnowledgeService(clock);
       const mistakes = new MistakeReviewService(store);
       const skills = service.createSkillService(clock);
+      const { service: memory, runs: memoryRuns, suggestions } = service.createMemoryServices(clock);
       const snapshot = await service.snapshot();
       if (!mounted) return;
       const reload = async () => {
         const latest = await service.snapshot();
         if (mounted) setData((current) => current?.service === service ? { ...current, snapshot: latest } : current);
       };
-      setData({ service, chat, mastery, learningHome, backup, reminders, knowledgeCards, knowledge, mistakes, skills, snapshot, reload,
+      setData({ service, chat, mastery, learningHome, learnerPreferences, accountProfile, personas, backup, reminders, knowledgeCards,
+        knowledge, mistakes, skills, memory, memoryRuns, suggestions, snapshot, reload,
         inspectDatabase: () => store.inspect() });
     }
     void open().catch(() => {
@@ -120,8 +138,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
 
   const devClock = __DEV__ ? { days, setDays: (next: number) => { offset.current = next; setDays(next); } } : undefined;
-  return <AppContext.Provider value={{ ...data, clock, devClock, restart }}>
+  return <AppContext.Provider value={{ ...data, clock, devClock, restart, online, suggestedDraft }}>
     {children}
+    <NetworkStatus change={setOnline} />
     <ReviewNotificationNavigation />
   </AppContext.Provider>;
 }

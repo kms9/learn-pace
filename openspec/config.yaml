@@ -6,8 +6,8 @@ context: |
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
 
   Project: Learn Pace (local-first mobile personalized learning agent, P0 = LF01 + LF02, Android ARM64 first).
-  Tech stack: pnpm workspace in learn-pace-mobile/ (corepack pnpm), Expo 58 + React Native 0.88.1 (Hermes), TypeScript strict, Vitest, expo-sqlite (WAL), expo-secure-store, @earendil-works/pi-durable@1.6.0 + @earendil-works/pi-ai@1.6.0.
-  Development: Validate shared capabilities in learn-pace-mobile/ first, then adapt and verify them in deeptutor-mobile/apps/mobile/. Track each app's acceptance independently, including capabilities specific to either app. Make DeepTutor changes on a branch based on mobile-app in the submodule.
+  Tech stack: pnpm workspace in repo/learn-pace-mobile/ (corepack pnpm), Expo 58 + React Native 0.88.1 (Hermes), TypeScript strict, Vitest, expo-sqlite (WAL), expo-secure-store, @earendil-works/pi-durable@1.6.0 + @earendil-works/pi-ai@1.6.0.
+  Development: Validate shared capabilities in repo/learn-pace-mobile/ first, then adapt and verify them in repo/deeptutor-mobile/apps/mobile/. Track each app's acceptance independently, including capabilities specific to either app. Make DeepTutor changes on a branch based on mobile-app in the submodule.
   Frozen decisions (D1-D7):
   - D1: Open-source with explicit author permission to reuse Cherry Studio Mobile code/design.
   - D2 & D4: Latest Pi Durable (1.6.0) as Agent Runtime; domain rules remain pure TS in @learn-pace/domain.
@@ -19,14 +19,14 @@ context: |
   - D10 (V0.5 / M2-D, 2026-11-26): After M2-C (Change 10-12) is archived, the read-only knowledge integration sequence is Change 13 (`m2d-mobile-skill-management`, SQLite v6->v7, backup `format_version: 2` with backward-compatible v1 schema 5/6 restore, pure-JS deps `yaml`, `fflate`, `@noble/hashes` with zero new native Android modules), real-account IMA/COS PoC, Change 14a (`m2d-ima-knowledge-lf01`) and then Change 15 (`m2d-knowledge-mastery`). Change 14b is a separate controlled-upload proposal that depends on PRD requirements and acceptance criteria.
   - D11 (V0.5 / Change 14a, 2026-11-26): Change 14a (`m2d-ima-knowledge-lf01`) delivers read-only IMA integration and cited Q&A for LF01 and Dito. It reads authorized IMA notes via `get_doc_content` and supported text via guarded COS HTTPS (`<= 5 MiB`). The PoC (`docs/evaluation/ima-openapi-poc-report-v0.5.md`) verified note, Markdown and CSV reads and confirmed title-based discovery followed by a separate read. PDF/Word/WeChat and rejected subscribed-library items report unavailable content. SQLite v7->v8 (`provider_connections`, `source_bindings`), backup `format_version: 2` / `schema_version: 8` (13 tables, zero credentials, explicit reconnect on restore), zero new native Android modules. Change 14b is reserved for explicit user-triggered file upload and URL import from the knowledge-library management screen, with dedicated PRD acceptance and an independent write provider. Chat tools remain read-only.
   Architecture boundaries:
-  - learn-pace-mobile/packages/domain: pure TS rules (no RN/Expo/Pi/SQLite imports).
-  - learn-pace-mobile/packages/runtime: AgentRuntime port + PiDurableRuntime adapter.
-  - learn-pace-mobile/packages/infra: SQLite / SecureStore / Clock adapters.
-  - learn-pace-mobile/packages/app-host: Commands, Turn Coordinator, projections.
-  - learn-pace-mobile/apps/mobile: UI & navigation only; dispatches commands to app-host and renders projections.
+  - repo/learn-pace-mobile/packages/domain: pure TS rules (no RN/Expo/Pi/SQLite imports).
+  - repo/learn-pace-mobile/packages/runtime: AgentRuntime port + PiDurableRuntime adapter.
+  - repo/learn-pace-mobile/packages/infra: SQLite / SecureStore / Clock adapters.
+  - repo/learn-pace-mobile/packages/app-host: Commands, Turn Coordinator, projections.
+  - repo/learn-pace-mobile/apps/mobile: UI & navigation only; dispatches commands to app-host and renders projections.
 
 rules:
   proposal:
     - Always state explicit Non-Goals / Out of Scope (especially keeping M2-B transaction/CAS/backup hardening out of M2-A changes).
   tasks:
-    - Group tasks into small verifiable steps with explicit package paths and test/typecheck verification commands (run `corepack pnpm` from `learn-pace-mobile/` for Learn Pace).
+    - Group tasks into small verifiable steps with explicit package paths and test/typecheck verification commands (run `corepack pnpm` from `repo/learn-pace-mobile/` for Learn Pace; use `corepack pnpm test packages/<package>` for targeted tests).

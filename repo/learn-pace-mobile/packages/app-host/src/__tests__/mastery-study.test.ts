@@ -1,4 +1,6 @@
-import { createKnowledgePoint, createLearningModule, createLearningProgress } from "@learn-pace/domain";
+import {
+  applyGrade, createKnowledgePoint, createLearningModule, createLearningProgress, schedulerForProgress,
+} from "@learn-pace/domain";
 import { MemoryAppStore, MemorySecretStore } from "@learn-pace/infra";
 import { expect, it, vi } from "vitest";
 import { completion, modelConfig, text, toolCall } from "../../../runtime/src/__tests__/deepseek-fixture.js";
@@ -198,7 +200,7 @@ it("validates delivered quotes and defers objectives with a next-objective fallb
 });
 
 it("abandons a skipped card, regrades a challenged answer, and voids the resulting evidence", async () => {
-  const { mastery, pathId, session, store, push, post, submit, read } = await harness();
+  const { mastery, pathId, session, store, push, post, submit, read, fetch, request } = await harness();
   const skipped = await post();
   await mastery.skipQuestion(pathId, session, skipped.interaction_id);
   expect(await store.getInteraction(skipped.interaction_id)).toMatchObject({ status: "abandoned", raw_answer: null });
@@ -209,9 +211,12 @@ it("abandons a skipped card, regrades a challenged answer, and voids the resulti
   const { question_id, expected_answer, options } = row.question;
   const choice = options.find(({ label }) => label !== expected_answer)!;
   await submit(row.interaction_id, { [question_id]: choice.label });
+  expect(request(fetch.mock.calls.length - 1).messages[0].content).toContain('"kind":"worked_step"');
   expect((await mastery.objectiveEvidence(pathId, "proc")).errors[0]).toMatchObject({ error_type: "application", status: "active" });
   push(call("mastery_repair_question", { action: "correct", reason: "题目应以修改后的条件为准", expected_answer: choice.body }));
   await mastery.challengeQuestion(pathId, session, row.interaction_id, "请复核这道题");
+  expect(JSON.parse(request(fetch.mock.calls.length - 1).messages.at(-1).content))
+    .toMatchObject({ teaching_suggestion: { kind: "independent_variant" } });
   expect(await store.getInteraction(row.interaction_id)).toMatchObject({
     question: { expected_answer: choice.label }, grade: { questions: { [question_id]: { result: "correct" } } },
   });
@@ -219,9 +224,54 @@ it("abandons a skipped card, regrades a challenged answer, and voids the resulti
 
   push(call("mastery_repair_question", { action: "void", reason: "题干有误" }));
   await mastery.challengeQuestion(pathId, session, row.interaction_id, "请复核题干");
+  expect(JSON.parse(request(fetch.mock.calls.length - 1).messages.at(-1).content))
+    .toMatchObject({ teaching_suggestion: null });
   expect((await read()).learning_evidence).toEqual([]);
   expect((await read()).quiz_attempts[0]).toMatchObject({ voided: true, void_reason: "题干有误" });
   expect(await store.getInteraction(row.interaction_id)).toMatchObject({ status: "abandoned" });
+});
+
+it("restores targeted study focus while keeping the path's separate next objective", async () => {
+  const { mastery, read, store, pathId, fetch, request, open } = await harness();
+  const original = await read();
+  const graded = applyGrade(original, { evidence_id: "b-assessment", question_id: "b", knowledge_point_id: "concept",
+    session_id: "past", turn_id: "previous", learner_answer: "1/3",
+    verdict: { result: "incorrect", confidence: 1, feedback: "混淆了两个概念。" } }, schedulerForProgress(original), 99);
+  await store.save(graded);
+  const { session, opening } = await mastery.startObjectivePractice(pathId, "concept");
+  await opening;
+  const restored = open().createMasterySessionService({ nowSeconds: () => 100 });
+  const { status, messages } = await restored.openSession(pathId, session.session_id);
+  expect(status.next.knowledge_point_id).toBe("proc");
+  expect(status.teaching_suggestion).toMatchObject({ kind: "contrast_clarify", target_objective_id: "concept" });
+  expect(messages.find(({ role }) => role === "user")?.metadata)
+    .toMatchObject({ mastery_focus_objective_id: "concept" });
+  expect(request(fetch.mock.calls.length - 1).messages[0].content).toContain('"target_objective_id":"concept"');
+  await restored.switchMode(pathId, session.session_id, "review");
+  expect((await restored.openSession(pathId, session.session_id)).status.teaching_suggestion).toBeNull();
+});
+
+it("opens the selected teach-then-check action without changing the original target and rejects outdated advice", async () => {
+  const { mastery, read, store, pathId, fetch, request } = await harness();
+  const original = await read();
+  const updated = { ...original,
+    learner_profile: { prior_knowledge: "", time_budget: "", target_level: "", preferences: "",
+      teaching_strategy: "teach_first" as const, notes: "", updated_at: 100 },
+    modules: original.modules.map((module) => ({ ...module, knowledge_points: [
+      { ...proc, prerequisite_ids: ["concept"] }, concept,
+    ] })),
+  };
+  await store.save(updated);
+  const { teachingSuggestion } = await mastery.readTopic(pathId);
+  expect(teachingSuggestion).toMatchObject({ kind: "teach_then_check_prerequisite", target_objective_id: "proc", prerequisite_id: "concept" });
+  if (!teachingSuggestion) throw new Error("Missing teaching suggestion");
+  const { opening } = await mastery.startObjectivePractice(pathId, "proc", teachingSuggestion);
+  await opening;
+  const prompt = request(fetch.mock.calls.length - 1).messages;
+  expect(prompt[0].content).toContain('"selected_teaching_activity":{"target_objective_id":"proc"');
+  expect(prompt.at(-1).content).toContain("先讲解再检查「等值分数」，保留原学习目标「约分步骤」");
+  await store.save({ ...updated, modules: original.modules });
+  await expect(mastery.startObjectivePractice(pathId, "proc", teachingSuggestion)).rejects.toThrow("教学建议已变化");
 });
 
 it("reflects reversible self-reported mastery in path status and next objective", async () => {

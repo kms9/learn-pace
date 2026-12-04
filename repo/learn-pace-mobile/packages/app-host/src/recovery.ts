@@ -39,7 +39,7 @@ function reconcileCard(row: StoredInteraction, evidence: ReadonlyMap<string, Lea
 
 function openCardWeight(card: StoredInteraction): number {
   if (card.status === "answered") return 3;
-  const answers = savedAnswers(card);
+  const answers = { ...savedAnswers(card), ...card.draft_answers };
   return questionLeaves(card.question).some(({ question_id }) => {
     const grade = card.grade?.questions[question_id];
     return grade?.final || (!grade?.voided && answers[question_id]?.trim());

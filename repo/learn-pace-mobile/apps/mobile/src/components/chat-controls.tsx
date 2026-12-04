@@ -1,5 +1,5 @@
 import { useRef, useState, type ComponentRef, type ReactNode, type Ref } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, radius, spacing, typography } from "../theme";
 
@@ -110,7 +110,7 @@ export function ConversationComposer({ label, placeholder, testID, draft, onChan
           {openModelSettings ? (
             <Pressable accessibilityRole="button" accessibilityLabel={model ? `模型设置，当前模型 ${model}` : "打开模型设置"}
               onPress={openModelSettings} style={styles.modelButton}>
-              {modelName ?? <Text style={styles.modelName}>配置 DeepSeek Flash</Text>}
+              {modelName ?? <Text style={styles.modelName} numberOfLines={1}>配置模型</Text>}
             </Pressable>
           ) : modelName}
         </View>
@@ -130,7 +130,7 @@ export function ChatSheet({ title, close, children, keyboard = false }: {
 }) {
   return (
     <Modal transparent animationType="fade" onRequestClose={close}>
-      <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === "ios" ? "padding" : undefined} enabled={keyboard}>
+      <KeyboardAvoidingView style={styles.overlay} behavior="padding" enabled={keyboard}>
         <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel="关闭" onPress={close} />
         <SafeAreaView edges={["left", "right", "bottom"]} style={styles.sheet} accessibilityViewIsModal>
           <View style={styles.sheetHeader}>
@@ -164,7 +164,7 @@ const styles = StyleSheet.create({
     padding: spacing.xs, gap: spacing.xs },
   input: { minHeight: 50, maxHeight: 124, paddingHorizontal: spacing.sm, paddingVertical: spacing.sm,
     color: colors.text, fontSize: 16, lineHeight: 23, textAlignVertical: "top" },
-  composerActions: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
+  composerActions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing.xs },
   skillChip: { alignSelf: "flex-start", maxWidth: "100%", flexDirection: "row", alignItems: "center",
     backgroundColor: colors.primarySoft, borderRadius: radius.pill, paddingLeft: spacing.sm },
   skillLabel: { color: colors.primary, fontSize: typography.caption, fontWeight: "600", flexShrink: 1 },

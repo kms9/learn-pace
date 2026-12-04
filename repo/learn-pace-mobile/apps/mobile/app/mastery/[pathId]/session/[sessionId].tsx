@@ -1,5 +1,5 @@
 import {
-  MasterySessionError, RestoreGateError, StaleInteractionError, masteryModeLabels, masteryModeNotes, masteryStarters, masteryToolStatusLabel,
+  messageKnowledgeCitations, MasterySessionError, RestoreGateError, StaleInteractionError, canRegenerateMasteryReply, masteryModeLabels, masteryModeNotes, masteryStarters, masteryToolStatusLabel,
   type MasterySessionService, type StudyCard,
 } from "@learn-pace/app-host";
 import type { SessionMode } from "@learn-pace/domain";
@@ -7,7 +7,7 @@ import { SubmissionConflictError, VersionConflictError, type StoredMessage, type
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ChatAction, ChatSheet, ConversationComposer, ScrollToBottomButton, useConversationScroll } from "../../../../src/components/chat-controls";
 import { MasteryOutline } from "../../../../src/components/MasteryOutline";
@@ -15,6 +15,7 @@ import { LevelUpCelebration } from "../../../../src/components/mastery/LevelUpCe
 import { ObjectiveEvidence } from "../../../../src/components/mastery/ObjectiveEvidence";
 import { QuestionCard, type AnswerControls } from "../../../../src/components/mastery/QuestionCard";
 import { MessageContent } from "../../../../src/components/MessageContent";
+import { ResponseStylePicker } from "../../../../src/components/ResponseStylePicker";
 import { Action, Card, LoadingCard, ModelSetup, Page, RetryCard, styles } from "../../../../src/components/Shell";
 import { useApp } from "../../../../src/context/AppContext";
 import { onForeground, useMasteryProjection } from "../../../../src/context/useMasteryProjection";
@@ -173,21 +174,18 @@ function SessionScreen({ pathId, sessionId }: { pathId: string; sessionId: strin
     }));
   }
 
-  function newStudy() {
-    if (disabled) return;
-    router.push({ pathname: "/mastery/[pathId]/session/[sessionId]", params: { pathId, sessionId: "new", mode: "study" } });
-  }
-
   const retryRead = () => { setReadError(undefined); setAttempt((value) => value + 1); };
   if (!data) return <Page title="精通会话" secondary>
     {readError ? <RetryCard message={readError} retry={retryRead} /> : <LoadingCard label="正在读取会话…" />}
   </Page>;
   const { map, next, summary } = data.status;
   const assignedTurns = new Set(messages.filter(({ role }) => role === "assistant").map(({ turn_id }) => turn_id));
+  const latestReply = messages.filter(({ role, status }) => role === "assistant" && status === "committed").at(-1);
   function cardView(card: StudyCard) {
     return <QuestionCard key={card.interaction_id} card={card} submitting={generating}
       disabled={disabled || !configured || mode === "outline"}
       onAnswerControls={onAnswerControls}
+      saveDraft={(answers) => mastery.saveAnswerDraft(pathId, sessionId, card.interaction_id, answers)}
       submit={(answers, submissionId) => {
         follow.current = true;
         Keyboard.dismiss();
@@ -228,6 +226,7 @@ function SessionScreen({ pathId, sessionId }: { pathId: string; sessionId: strin
         <ScrollView style={local.scroll} contentContainerStyle={local.messages} ref={scroll} keyboardShouldPersistTaps="handled"
           {...scrollEvents}
           onContentSizeChange={() => { if (follow.current && messages.length) scroll.current?.scrollToEnd({ animated: false }); }}>
+          {data.libraries.map(library => <Text key={library.id} style={styles.body}>{library.label} · {library.available ? "只读知识库" : "需重新连接"}</Text>)}
           {!configured && <ModelSetup />}
           {readError && <RetryCard message={readError} retry={retryRead} />}
           {messages.length === 0 && <Card title={modeTitles[mode] || data.status.goal || data.status.path_name}>
@@ -239,6 +238,13 @@ function SessionScreen({ pathId, sessionId }: { pathId: string; sessionId: strin
             {message.role === "user" ? <Text selectable style={local.userText}>{message.content}</Text> : <>
               <Text style={local.author}>{snapshot.assistantName}</Text>
               <MessageContent content={message.content} streaming={message.status === "generating"} />
+              {messageKnowledgeCitations(message).map(citation => {
+                const library = data.libraries.find(item => item.bindingId === citation.bindingId);
+                return <ChatAction key={citation.sourceId} label={citation.sourceId+" · "+citation.title+(library?.available ? "" : " · 需重新连接")}
+                  disabled={!library?.available} onPress={() => Alert.alert(citation.title, citation.excerpt)} />;
+              })}
+              {message.metadata?.persona_fallback === true &&
+                <Text style={styles.body}>原回答风格已不可用，本轮使用默认风格。</Text>}
               {message.status === "generating" && (toolName || !message.content) && (
                 <View style={local.toolActivity}>
                   <ActivityIndicator size="small" color={colors.muted} />
@@ -254,6 +260,11 @@ function SessionScreen({ pathId, sessionId }: { pathId: string; sessionId: strin
                   perform(() => mastery.retry(pathId, sessionId, message.message_id));
                 }} />
               </>}
+              {latestReply?.message_id === message.message_id && canRegenerateMasteryReply(message) &&
+                <ChatAction label="重新生成" subtle disabled={disabled || !configured} onPress={() => {
+                  follow.current = true;
+                  perform(() => mastery.regenerate(pathId, sessionId, message.message_id));
+                }} />}
               {data.cards.filter((card) => card.turn_id === message.turn_id).map(cardView)}
             </>}
           </View>)}
@@ -265,7 +276,7 @@ function SessionScreen({ pathId, sessionId }: { pathId: string; sessionId: strin
         <View style={local.bottom}>
           {mode === "outline" && summary.total > 0 && <View style={local.ready}>
             <Text style={local.readyLabel}>{`大纲已就绪——共 ${summary.total} 个知识点`}</Text>
-            <ChatAction label="开始学习" primary disabled={disabled} onPress={newStudy} />
+            <ChatAction label="开始学习" primary disabled={disabled} onPress={() => perform(() => mastery.switchMode(pathId, sessionId, "study"))} />
           </View>}
           {waiting && <Text accessibilityRole="alert" style={styles.body}>同一精通目标的另一会话正在进行，请等它结束再发送。</Text>}
           {error && <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={local.error}>{error}</Text>}
@@ -276,7 +287,9 @@ function SessionScreen({ pathId, sessionId }: { pathId: string; sessionId: strin
               onPress={answerBar.controls.submit} />
           </View> : <ConversationComposer label="给导师发消息" testID="mastery-composer" placeholder="给导师发消息" draft={draft}
             onChangeText={setDraft} send={() => send(draft)} sendDisabled={disabled || !configured || !draft.trim()}
-            stop={generating || runningId === sessionId && !busy ? () => mastery.stop(pathId, sessionId) : undefined} model={model} />}
+            stop={generating || runningId === sessionId && !busy ? () => mastery.stop(pathId, sessionId) : undefined} model={model}>
+            <ResponseStylePicker sessionId={sessionId} />
+          </ConversationComposer>}
         </View>
         {sheet === "outline" && <ChatSheet title="大纲" close={() => setSheet(null)}>
           <ScrollView style={local.sheet} contentContainerStyle={local.sheetContents}>

@@ -17,9 +17,11 @@ type Sheet = { kind: "threads"; messageId?: string };
 
 export default function Chat() {
   const { chat, reload } = useApp();
-  const { setActiveSession } = useWorkspaceDrawer();
+  const { setActiveSession, memoryReturn, setMemoryReturn } = useWorkspaceDrawer();
   const router = useRouter();
-  const { openSessionId, drawerRequest } = useLocalSearchParams<{ openSessionId?: string; drawerRequest?: string }>();
+  const { openSessionId, sessionId: deepLinkSession, drawerRequest, returnToMemory } = useLocalSearchParams<{
+    openSessionId?: string; sessionId?: string; drawerRequest?: string; returnToMemory?: string;
+  }>();
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [version, setVersion] = useState(0);
   const requestVersion = useRef(0);
@@ -55,13 +57,15 @@ export default function Chat() {
   }, [chat, reload]);
 
   useEffect(() => {
-    if (!openSessionId && !drawerRequest) return;
+    const target = deepLinkSession || openSessionId;
+    if (!target && !drawerRequest) return;
+    setMemoryReturn(returnToMemory === "1" ? "chat:" + target : returnToMemory);
     let current = true;
-    void openSession(openSessionId || undefined).then(() => {
-      if (current) router.setParams({ openSessionId: undefined, drawerRequest: undefined });
+    void openSession(target || undefined).then(() => {
+      if (current) router.setParams({ sessionId: undefined, openSessionId: undefined, returnToMemory: undefined, drawerRequest: undefined });
     });
     return () => { current = false; };
-  }, [drawerRequest, openSession, openSessionId, router]);
+  }, [deepLinkSession, drawerRequest, openSession, openSessionId, returnToMemory, router, setMemoryReturn]);
 
   useEffect(() => { setActiveSession(sessionId); }, [sessionId, setActiveSession]);
 
@@ -120,9 +124,13 @@ export default function Chat() {
   return (
     <KeyboardAvoidingView behavior="padding" style={styles.screen}>
       <SafeAreaView edges={["top", "left", "right", "bottom"]} style={styles.screen}>
-        <WorkspaceHeader title={conversation?.session.title ?? "问答"}>
+        <WorkspaceHeader title={conversation?.session.title ?? "问答"}
+          back={memoryReturn ? () => {
+            setMemoryReturn(undefined);
+            router.push({ pathname: "/memory/l1", params: { surface: "chat", ref: memoryReturn } });
+          } : undefined}>
           {sessionId && <HeaderIcon kind="more" label="助教追问记录" onPress={() => { setError(undefined); setSheet({ kind: "threads" }); }} />}
-          <HeaderIcon kind="compose" label="新对话" onPress={() => void openSession()} disabled={navigating} />
+          <HeaderIcon kind="compose" label="新对话" onPress={() => { setMemoryReturn(undefined); void openSession(); }} disabled={navigating} />
         </WorkspaceHeader>
         {!sheet && error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         <ChatConversation

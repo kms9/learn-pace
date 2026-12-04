@@ -27,6 +27,8 @@ export default function Settings() {
     <View style={styles.group}>
       <SectionTitle title="功能与集成" />
       <View style={styles.rows}>
+        <FeatureRow title="学习偏好" description="讲解语言、详略和示例" onPress={() => router.push("/settings/preferences")} />
+        <FeatureRow title="记忆设置" description="整理预算、分块与引用规则" onPress={() => router.push("/settings/memory")} />
         <FeatureRow title="技能管理" description="安装、启用与场景绑定" onPress={() => router.push("/settings/skills")} />
         <FeatureRow title="知识库" description="浏览已授权的 ima 知识库和连接" onPress={() => router.push("/settings/knowledge")} />
       </View>

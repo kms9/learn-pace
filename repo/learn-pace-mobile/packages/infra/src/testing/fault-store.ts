@@ -1,11 +1,13 @@
 import type { AppStore, DatabaseSnapshot } from "../index.js";
 
 const writes = [
-  "writeSetting", "save", "saveWithCas", "delete", "insertInteraction", "saveAnswer", "markGraded",
+  "writeSetting", "deleteSetting", "save", "saveWithCas", "delete", "insertInteraction", "saveAnswer", "markGraded",
   "abandonInteraction", "deleteInteractionsByPath", "updateInteraction", "saveSession", "updateSession",
   "deleteSessionsByPath", "saveMessage", "deleteMessages", "saveThread", "updateThread", "deleteThread",
   "appendDomainEvent", "deleteDomainEventsByPath",
-  "replaceSnapshot",
+  "replaceSnapshot", "setMasterySummary", "setSessionPersona", "savePersona", "deletePersona",
+  "saveMemoryDoc", "deleteMemoryDoc", "saveMemoryMeta", "deleteMemoryMeta", "saveMemorySnapshot",
+  "appendMemoryChange", "clearMemoryChanges", "appendMemoryTrace", "clearMemoryTraces",
 ] as const satisfies readonly (keyof AppStore)[];
 const writeMethods = new Set<string>(writes);
 type FaultOperation = (typeof writes)[number] | "commitTransaction";

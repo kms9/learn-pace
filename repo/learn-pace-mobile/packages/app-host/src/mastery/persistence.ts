@@ -7,7 +7,8 @@ export async function requireProgressVersion(tx: AppStore, base: LearningProgres
   return current;
 }
 
-export async function saveProgress(tx: AppStore, progress: LearningProgress, now: number): Promise<void> {
+export async function saveProgress(tx: AppStore, progress: LearningProgress, now: number): Promise<LearningProgress> {
   const next = { ...progress, version: progress.version + 1, updated_at: now };
   await tx.saveWithCas(next, progress.version, derivePathStatus(next));
+  return next;
 }

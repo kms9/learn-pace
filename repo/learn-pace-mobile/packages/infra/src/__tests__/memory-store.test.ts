@@ -9,7 +9,7 @@ testTransactionalStore(async () => new MemoryAppStore());
 
 const session: StoredSession = {
   session_id: "parent", kind: "chat", path_id: null, mode: null, title: "Ratios",
-  model_id: null, created_at: 1, updated_at: 1,
+  model_id: null, persona_id: null, compressed_summary: null, summary_up_to_msg_id: null, created_at: 1, updated_at: 1,
 };
 const message: StoredMessage = {
   message_id: "a", session_id: "parent", role: "user", content: "Explain ratios",
@@ -108,4 +108,28 @@ it("abandons open cards and deletes only sessions and messages with the specifie
   await store.deleteSessionsByPath("p", "mastery");
   expect((await store.listSessionsByPath("p")).map(({ session_id }) => session_id)).toEqual(["lf01"]);
   expect(await store.listMessages("s")).toEqual([]);
+});
+
+it("记忆快照和查询结果由存储持有，调用方修改引用不会改写存储", async () => {
+  const store = new MemoryAppStore();
+  const meta = { layer: "L3", doc_key: "profile", meta_json: "{}", updated_at: 1 } as const;
+  await store.saveMemoryMeta(meta);
+  const exported = await store.exportSnapshot();
+  const row = exported.memory_meta[0];
+  if (!row) throw new Error("缺少已保存的记忆元数据");
+  row.meta_json = '{"修改":true}';
+  expect(await store.getMemoryMeta({ layer: "L3", docKey: "profile" })).toEqual(meta);
+});
+
+it("会话常规更新保留最新摘要且恢复快照读回两列", async () => {
+  const store = new MemoryAppStore();
+  const old = { ...session, kind: "mastery" };
+  await store.saveSession(old);
+  await store.setMasterySummary(old.session_id, "摘要", "a");
+  await store.updateSession({ ...old, title: "新标题" });
+  const snapshot = await store.exportSnapshot();
+  expect(Object.keys(snapshot)).toHaveLength(19);
+  const restored = new MemoryAppStore();
+  await restored.replaceSnapshot(snapshot);
+  expect(await restored.getSession(old.session_id)).toMatchObject({ compressed_summary: "摘要", summary_up_to_msg_id: "a" });
 });

@@ -1,4 +1,4 @@
-import { KNOWLEDGE_TYPES, stateDigest, type LearnerProfile, type LearningProgress, type SessionMode } from "@learn-pace/domain";
+import { KNOWLEDGE_TYPES, stateDigest, type LearningProgress, type SessionMode } from "@learn-pace/domain";
 import { VersionConflictError } from "@learn-pace/infra";
 import type { PiDurableRuntime, RuntimeTool } from "@learn-pace/runtime";
 import { ChatTurnError } from "../../chat-turns.js";
@@ -6,6 +6,7 @@ import { masteryModeInstructions } from "../prompts.js";
 import type { masteryStatus } from "../status.js";
 import { buildOutline, planRevision, type ReviseInput } from "./outline.js";
 import { registerStudyTools, type StudyToolContext } from "./study.js";
+import { defaultLearnerProfile, permittedProfileClear, profileFields, profilePatchFromTool } from "../learner-profile.js";
 
 const modes: SessionMode[] = ["outline", "study", "review"];
 const str = { type: "string", minLength: 1 };
@@ -30,13 +31,15 @@ export interface OutlinePreview {
   expires_at: number;
 }
 type ToolContext = {
+  readArchive: (id: string) => Promise<{ label: string; excerpt: string } | undefined>;
   pathId: string;
   sessionId: string;
   mode: () => SessionMode;
+  userText: string;
   switchMode: (mode: SessionMode) => Promise<void>;
   read: () => Promise<LearningProgress>;
-  status: () => Promise<ReturnType<typeof masteryStatus>>;
-  save: (progress: LearningProgress, outline?: boolean) => Promise<void>;
+  status: (objectiveId?: string) => Promise<ReturnType<typeof masteryStatus>>;
+  save: (progress: LearningProgress, outline?: boolean) => Promise<LearningProgress>;
   now: () => number;
   makeId: () => string;
   previews: Map<string, OutlinePreview>;
@@ -46,13 +49,6 @@ type ToolContext = {
 export type RegisterMasteryTool = (name: string, description: string, schema: object,
   execute: (args: Record<string, unknown>) => Promise<unknown>, gate?: "outline" | "practice",
   termination?: RuntimeTool["termination"]) => void;
-
-function mergedProfile(progress: LearningProgress, patch: Partial<LearnerProfile>, now: number): LearnerProfile {
-  const saved = progress.learner_profile ?? {
-    prior_knowledge: "", target_level: "", time_budget: "", preferences: "", teaching_strategy: "probe_first", notes: "",
-  };
-  return { ...saved, ...patch, updated_at: now };
-}
 
 export function registerMasteryTools(runtime: PiDurableRuntime, host: ToolContext): string[] {
   const names: string[] = [];
@@ -82,26 +78,44 @@ export function registerMasteryTools(runtime: PiDurableRuntime, host: ToolContex
       },
     });
   };
-  register("mastery_status", "读取现有大纲、最新模式与学习状态。", obj({}), host.status);
-  register("mastery_profile", "合并保存学习者已说明的基础、目标、时间和偏好。", obj({
-    prior_knowledge: str, target_level: str, time_budget: str, preferences: str, notes: str,
+  register("mastery_status", "读取现有大纲、最新模式与学习状态。", obj({}), () => host.status());
+  register("mastery_profile", "合并保存学习者已说明的档案。只在本轮明确要求清除指定字段时提交 clear_fields、本轮完整原话 clear_request_quote 和当前 expected_revision。",
+  obj({
+    prior_knowledge: { type: "string" }, target_level: { type: "string" }, time_budget: { type: "string" },
+    preferences: { type: "string" }, notes: { type: "string" },
     teaching_strategy: enumeration(["probe_first", "teach_first"]),
+    clear_fields: arr(enumeration(profileFields), 1), clear_request_quote: str, expected_revision: integer(0),
   }), async (args) => {
     const progress = await host.read();
-    const profile = mergedProfile(progress, args, host.now());
-    await host.save({ ...progress, learner_profile: profile });
-    return { ok: true, learner_profile: profile };
+    const saved = progress.learner_profile ?? defaultLearnerProfile;
+    const profile = { ...saved, ...profilePatchFromTool(args), updated_at: host.now() };
+    if (args.clear_fields !== undefined) {
+      if (args.expected_revision !== progress.version) throw new VersionConflictError();
+      const clear = permittedProfileClear(host.userText, args.clear_request_quote, args.clear_fields);
+      if (!clear) throw new ToolRefusal("请由学习者明确说出要清除的档案字段，或在路径页直接编辑。");
+      for (const field of clear) {
+        if (field === "teaching_strategy") profile.teaching_strategy = "probe_first";
+        else profile[field] = "";
+      }
+    }
+    const changed_fields = profileFields.filter((field) => profile[field] !== saved[field]);
+    const committed = changed_fields.length ? await host.save({ ...progress, learner_profile: profile }) : progress;
+    return { ok: true, learner_profile: committed.learner_profile ?? null,
+      path_revision: committed.version, changed_fields };
   });
   register("mastery_mode", "切换本会话模式，读返回指令后继续。", obj({ mode: enumeration(modes), reason: str }, ["mode"]),
     async ({ mode }) => {
       const next = mode as SessionMode;
       await host.switchMode(next);
-      return { ok: true, mode: next, instructions: masteryModeInstructions[next] };
+      const updated = await host.status();
+      return { ok: true, mode: next, instructions: masteryModeInstructions[next],
+        next: updated.next, teaching_suggestion: updated.teaching_suggestion };
     });
-  register("read_source", "按资料 ID 读取本路径的选文、会话或笔记。offset 和 limit 以 Unicode 码点计算。", obj({
+  register("read_source", "按资料 ID 读取本路径的选文、会话或笔记，或用 hs-tutor-ID 核对本会话已归档的逐字问答。offset 和 limit 以 Unicode 码点计算。", obj({
     source_id: str, offset: integer(0), limit: integer(1, 8000),
   }, ["source_id"]), async ({ source_id, offset, limit }) => {
-    const source = (await host.read()).topic_sources?.find(({ id }) => id === source_id);
+    const source = typeof source_id === "string" && source_id.startsWith("hs-tutor-")
+      ? await host.readArchive(source_id) : (await host.read()).topic_sources?.find(({ id, kind }) => id === source_id && kind !== "knowledge_base");
     if (!source) throw new ToolRefusal("找不到该资料，请使用 mastery_status 返回的资料 ID");
     const chars = [...source.excerpt];
     const start = (offset as number | undefined) ?? 0;
@@ -160,7 +174,10 @@ export function registerMasteryTools(runtime: PiDurableRuntime, host: ToolContex
     await host.save(proposal.progress, true);
     return { ok: true, path_revision: (await host.status()).path_revision, effects: proposal.effects };
   }, "outline");
-  registerStudyTools(register, host.study);
+  registerStudyTools(register, host.study, async (objectiveId) => {
+    const { next, teaching_suggestion } = await host.status(objectiveId);
+    return { next, teaching_suggestion };
+  });
   return names;
 }
 

@@ -18,8 +18,21 @@ export function knowledgeProvenance(value: unknown): KnowledgeProvenance | undef
   }
 }
 
+export function validKnowledgeProvenances(value: unknown): value is KnowledgeProvenance[] {
+  return Array.isArray(value) && value.length > 0 && value.every((entry: unknown) => !!knowledgeProvenance(entry) &&
+    Object.keys(entry as object).every(key => ["provider", "bindingId", "remoteKbId", "connectionId"].includes(key))) &&
+    new Set(value.map(entry => entry.bindingId)).size === value.length;
+}
+
+export function messageKnowledgeProvenances(message: StoredMessage | null | undefined): KnowledgeProvenance[] {
+  const all = message?.metadata?.knowledge_provenances;
+  if (validKnowledgeProvenances(all)) return all;
+  const legacy = knowledgeProvenance(message?.metadata?.knowledge_provenance);
+  return legacy ? [legacy] : [];
+}
+
 export function messageKnowledgeProvenance(message: StoredMessage | null | undefined): KnowledgeProvenance | undefined {
-  return knowledgeProvenance(message?.metadata?.knowledge_provenance);
+  return messageKnowledgeProvenances(message)[0];
 }
 
 export function messageKnowledgeSelection(message: StoredMessage): KnowledgeChoice | undefined {
@@ -30,7 +43,7 @@ export function messageKnowledgeSelection(message: StoredMessage): KnowledgeChoi
 }
 
 type QuoteSource = { source_message_id: string };
-export type ProvenanceFilter = (source: StoredMessage | KnowledgeProvenance | undefined, quotedId?: string) => boolean;
+export type ProvenanceFilter = (source: StoredMessage | KnowledgeProvenance | KnowledgeProvenance[] | undefined, quotedId?: string) => boolean;
 
 export async function createProvenanceFilter(store: AppStore, service?: KnowledgeService,
   history: readonly StoredMessage[] = [], extraQuotes: readonly QuoteSource[] = []): Promise<ProvenanceFilter> {
@@ -43,15 +56,18 @@ export async function createProvenanceFilter(store: AppStore, service?: Knowledg
   }
   const [bindings, quoted] = await Promise.all([
     service?.listAvailableBindings() ?? [],
-    Promise.all([...quotedIds].map(async id => [id, messageKnowledgeProvenance(await store.getMessage(id))] as const)),
+    Promise.all([...quotedIds].map(async id => [id, messageKnowledgeProvenances(await store.getMessage(id))] as const)),
   ]);
   const available = new Map(bindings.map(binding => [binding.binding_id, provenanceOf(binding)]));
   const quotedProvenance = new Map(quoted);
   return (source, quotedId) => {
-    const info = (quotedId && quotedProvenance.get(quotedId)) ||
-      (source && ("message_id" in source ? messageKnowledgeProvenance(source) : source));
-    if (!info) return true;
-    const binding = available.get(info.bindingId);
-    return binding?.connectionId === info.connectionId && binding.remoteKbId === info.remoteKbId && binding.provider === info.provider;
+    if (source && "message_id" in source && source.metadata?.knowledge_provenances !== undefined &&
+        !validKnowledgeProvenances(source.metadata.knowledge_provenances)) return false;
+    const own = !source ? [] : Array.isArray(source) ? source : "message_id" in source ? messageKnowledgeProvenances(source) : [source];
+    const referenced = quotedId ? quotedProvenance.get(quotedId) ?? [] : [];
+    return [...own, ...referenced].every(info => {
+      const binding = available.get(info.bindingId);
+      return binding?.connectionId === info.connectionId && binding.remoteKbId === info.remoteKbId && binding.provider === info.provider;
+    });
   };
 }
