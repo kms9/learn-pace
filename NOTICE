@@ -3,6 +3,7 @@ Learn Pace 第三方来源声明
 下列文件改编自 HKUDS/DeepTutor，提交 1284116，许可证 Apache-2.0。
 完整许可证见 upstream/deeptutor/LICENSE。
 
+- repo/learn-pace-mobile/apps/mobile/assets/deeptutor-icon.png 使用 web/public/brand/color-logo.png 原图。deeptutor-adaptive-foreground.png 为同一图形增加了 Android 自适应图标所需的透明边距。
 - repo/learn-pace-mobile/packages/domain/src/objective-relations.ts，来源 deeptutor/learning/objective_relations.py
 - repo/learn-pace-mobile/packages/domain/src/outline-identity.ts，来源 deeptutor/learning/service.py
 - repo/learn-pace-mobile/packages/domain/src/outline-revision.ts，来源 deeptutor/learning/outline_revision.py 与

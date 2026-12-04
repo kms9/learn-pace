@@ -4,6 +4,7 @@
     "slug": "learn-pace",
     "scheme": "learnpace",
     "version": "0.1.0",
+    "icon": "./assets/deeptutor-icon.png",
     "orientation": "portrait",
     "jsEngine": "hermes",
     "ios": {
@@ -11,7 +12,11 @@
       "buildNumber": "1"
     },
     "android": {
-      "package": "app.learnpace.m1"
+      "package": "app.learnpace.m1",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/deeptutor-adaptive-foreground.png",
+        "backgroundColor": "#FFFFFF"
+      }
     },
     "plugins": [
       ["expo-dev-client", {"launchMode": "most-recent"}],
