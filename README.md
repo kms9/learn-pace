@@ -2,6 +2,25 @@
 
 > 本地优先的个性化学习 Agent 项目。以 [DeepTutor](https://github.com/HKUDS/DeepTutor) 的学习业务为参考，借鉴 [DeepTutor Lite](https://github.com/leonyvon/deeptutor-lite) 的轻量化 Agent 实现与 [Cherry Studio Mobile](https://github.com/CherryHQ/cherry-studio-app) 的移动端本地 Agent 架构。
 
+## 当前阶段与下一步
+
+**Learn Pace 已发布可安装的 Android 版本。** 当前安装包为 **0.1.0 r2**，适用于 Android 7.0 及以上的 ARM64 设备。可直接在手机上使用自由问答和「精通之路」，学习记录保存在本机，模型功能需配置外部模型 API。[下载 APK（38.9 MiB）](https://github.com/kms9/learn-pace/releases/download/android-v0.1.0-r2/Learn-Pace-0.1.0-r2-android-arm64-v8a.apk) · [GitHub Release 与 SHA-256](https://github.com/kms9/learn-pace/releases/tag/android-v0.1.0-r2)
+
+### 本次发版
+
+- **继续上次学习。** 学习首页区分「继续上次」「待办」和「近期需补练」，同一道待答题只出现一次。在「精通之路」确认大纲后，可以留在同一会话开始学习。长课会生成摘要，导师需要核对细节时可以回读原文。
+- **查看学习记忆的依据。** 记忆页把学习活动、分模块摘要和长期记忆分成三层。可以从画像中的一条判断逐层点回原对话或测验，查看依据。空白问答和学习首页会结合已有记忆给出建议，点选后填入草稿，由学习者决定何时发送。
+- **按个人情况和资料学习。** 在「我的 → 学习偏好」填写年级、阅读水平和讲解风格等档案信息。创建精通目标时可绑定已授权的 ima 知识库，大纲、学习和复习均可只读引用资料。
+- **Android 桌面图标已换为 DeepTutor 图标。** 发布包已在小米 15（Android 17）验证安装、点按图标启动以及问答、精通之路和记忆页面。另在 Redmi K20 Pro（Android 11）使用真实模型验证了记忆溯源和长对话原文回读。[小米 15 发布验证](https://github.com/kms9/learn-pace/releases/tag/android-v0.1.0-r2) · [记忆与长课验收记录](openspec/changes/archive/2026-12-03-add-memory-driven-suggestions/acceptance.md)
+
+V0.7 是本次完成的功能里程碑。4 个 OpenSpec 变更均已同步主规格并归档。合入主干时，431 个自动化测试、5 个工作区的类型检查和 40 份主规格的严格校验全部通过。[OpenSpec 实施路线图](openspec/ROADMAP.md)
+
+### 下一步待办
+
+- [ ] **为 ima 写入能力起草提案（Change 14b）。** 补齐文件上传、URL 导入的产品需求和验收用例，明确由用户选择可写知识库并主动发起导入。[ima 接口验证记录](docs/evaluation/ima-openapi-poc-report-v0.5.md)
+- [ ] **确定 DeepTutor 移动端下一项适配能力。** 从 Learn Pace 已验收的功能中选一项，记录用户操作、预期结果和恢复后的状态，作为移植到 DeepTutor 移动端的验收用例。[DeepTutor Web 与 Learn Pace Android 的学习流程对照](docs/evaluation/deeptutor-learn-pace-memory-flow-review.md)
+- [ ] **调研 PDF、图片和网页作为学习输入的可行性。** 按来源核对手机端能取得的内容、所需权限和失败时的处理方式，再决定哪些输入进入后续规格。[多源资料范围决策](openspec/ROADMAP.md)
+
 ## 双应用开发
 
 | 根目录 | 开发入口 | 用途 |
@@ -35,7 +54,7 @@ Learn Pace 的目标是在移动设备上独立运行 **Agent 调度与学习业
 
 ## P0：已确认的两条学习流程
 
-当前范围 **仅包含 LF01 和 LF02**，其余学习流程与增强能力暂不纳入本阶段承诺。
+LF01 和 LF02 是移动端的两条核心学习流程。学习首页、记忆、偏好与知识库为这两条流程提供支持。
 
 | ID | 学习流程 | DeepTutor 当前的具体流程 | 优先级 |
 | --- | --- | --- | --- |
@@ -138,26 +157,15 @@ git status
 - [产品说明](docs/mobile-product.md) · [飞书产品说明](https://kms9.feishu.cn/wiki/Kwdzwxg8zi4YYDkaQoccUvmFn4d)
 - [使用指南](docs/mobile-guide.md) · [飞书使用指南](https://kms9.feishu.cn/wiki/SwSFwT13niivxGkedY9cAqhonIg)
 
-## 产品设计文档（V0.2）
+## 历史产品设计文档（V0.2）
 
 - [产品需求文档与索引](docs/prd/README.md)：P0、LF01/LF02、页面、领域模型、运行时、数据流、持久化及验收。
 - [原型设计](docs/design/README.md)：V0.1 原型校验、V0.2 12 组 / 41 状态的自包含 HTML。
-- [学习闭环复评](docs/evaluation/learning-loop-review-v0.2.md)：主路径已具备设计覆盖；异常交互及真实工程验证仍待完成。
+- [V0.2 学习闭环复评与当时记录的验收缺口](docs/evaluation/learning-loop-review-v0.2.md)
 - [实施路线与 Gate](docs/roadmap.md)。
 - [可行性评估与实施方案](docs/evaluation/feasibility-and-plan-v0.2.md)：上游许可证/Runtime 核对、风险与 M0–M3 实施计划。
 
-当前基线为设计 V0.2（核心工程决策已确认，详见[可行性评估与实施方案](docs/evaluation/feasibility-and-plan-v0.2.md)）；全部 65 张原始 PNG（V0.1 12 张，V0.2 12 张组图及 41 张状态图）均已同步并通过 [assets.sha256](docs/design/assets.sha256)（66 项）校验。三个上游源码子模块引用保持不变。
-
-## 当前阶段与下一步
-
-**状态：M0 产品设计评审 / M1 技术验证准备（尚无应用实现）。**
-
-- [ ] 梳理 LF01 的交互流程、Agent 边界、会话数据及异常/恢复语义。
-- [ ] 梳理 LF02 的学习状态机、学习证据、掌握门槛及复习调度规则。
-- [ ] 为 LF01/LF02 建立来源可追溯的业务契约和最小验收用例。
-- [ ] 在上述契约稳定后验证移动端 Runtime 与本地持久化方案。
-
-**本阶段不做**：全部 DeepTutor 功能迁移、重型素材解析、内建 RAG 引擎、视频/动画生成、插件市场、课程市场或模型本地推理。
+设计阶段留存了 65 张原始 PNG，包括 V0.1 的 12 张原型和 V0.2 的 12 张组图、41 张状态图。[设计资源校验清单](docs/design/assets.sha256)
 
 ---
 
