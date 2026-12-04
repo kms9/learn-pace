@@ -52,7 +52,7 @@
 ## 6. 全量校验与 Android ARM64 真机验收（Gate 14）
 
 - [x] 6.1 运行全仓静态检查、测试与 OpenSpec 校验：`corepack pnpm typecheck && corepack pnpm test && openspec validate --all --strict`，确认既有 P0、V0.4 与 Change 13 Skill 回归全部通过。
-- [x] 6.2 在 Android ARM64 真机（无独立业务后端）完成 **Gate 14（AC-M2C-11-01～06）** 验收，结果记录在 [Android 真机验收](../../../apps/mobile/README.md)。
+- [x] 6.2 在 Android ARM64 真机（无独立业务后端）完成 **Gate 14（AC-M2C-11-01～06）** 验收，结果记录在 [Android 真机验收](../../../../repo/learn-pace-mobile/apps/mobile/README.md)。
   - ① 真实 `ima` 账号配置凭据、测试连接、分页发现并记录个人/共享/订阅库权限差异，确认日志/表/备份零凭据泄漏；
   - ② 在自建授权测试库放入本人笔记或 Markdown，独有非敏感事实仅写在正文。提问提供可搜索的标题线索，另在未选库放入反例。对照无库基线与选库回答，核验选库后按标题搜索或浏览目录定位条目、`knowledge_read` 取正文、回答复述独有事实并引用该条目。确认未访问未选库，拒绝以标题命中作为引用依据。
   - ③ 验证 PDF/订阅库（`220030`）在「仅知识库回答」下诚实提示不可读、不冒充答案，且暂缓期间界面不出现无依据正文；

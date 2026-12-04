@@ -7,7 +7,7 @@
 ## Requirements
 
 ### Requirement: Validated user-controlled Skill installation
-应用 SHALL 支持导入本地 `SKILL.md` / `.zip` 或公开 GitHub 来源（不依赖私有 token，GitHub MUST 固定 commit SHA，多候选需用户选定），并在安装前按实际原始字节完成标准 YAML、路径安全、manifest、`directory-sha256` 与容量校验，经预览确认后原子保存且默认停用。应用 MUST 拒绝路径穿越、symlink/submodule、路径碰撞、畸形 YAML、Shell 插值、压缩炸弹、超限及同名异源静默覆盖，且 MUST NOT 执行包内脚本。
+应用 SHALL 支持导入本地 `SKILL.md` / `.zip` 、公开 GitHub 或受支持的公开技能市场（GitHub MUST 固定 commit SHA，市场 MUST 固定发布者与版本，多候选需用户选定），并在安装前按实际原始字节完成标准 YAML、路径安全、manifest、`directory-sha256` 与容量校验，经预览确认后原子保存且默认停用。应用 MUST 拒绝路径穿越、symlink/submodule、路径碰撞、畸形 YAML、Shell 插值、压缩炸弹、超限及同名异源静默覆盖，且 MUST NOT 执行包内脚本。
 
 #### Scenario: Install a valid custom teaching Skill
 - **WHEN** 用户选择合法的本地 `SKILL.md`、`.zip` 或公开 GitHub Skill，并在预览核对名称、来源、版本、资源与兼容性后确认安装
@@ -21,6 +21,10 @@
 #### Scenario: Cancel installation during preview or download
 - **WHEN** 用户在 GitHub 拉取过程中取消或在预览确认页选择取消
 - **THEN** 应用立即中止下载/解析流程且不向数据库写入任何技能记录
+
+#### Scenario: Update a skill from the same marketplace publisher
+- **WHEN** 用户在已安装市场技能中检查更新
+- **THEN** 应用按原市场与发布者解析新版并预览差异。同名异源包无法静默覆盖，运行中的回合继续使用其原固定版本
 
 ### Requirement: Library lifecycle and revision integrity
 应用 SHALL 在「我的 → 技能」提供已安装列表、搜索、原始 `SKILL.md` 与文本资源详情查看、总开关与按流程作用域绑定（仅开放 `lf01` 与 `little_tutor`，不开放 `mastery`）、受控更新及卸载能力。每次更新 MUST 预览差异后原子切换 `active_revision`，且提交时 MUST 复查预览所依据的 `active_revision` 未变，已变则拒绝并要求重新预览；运行中回合 MUST 保持原固定 revision。停用或卸载 MUST 立即阻止后续新回合加载，回收未引用旧版本时 MUST 保留历史轻量收据且不删除任何学习资产。

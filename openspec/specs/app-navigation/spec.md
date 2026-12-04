@@ -2,25 +2,25 @@
 
 ## Purpose
 
-定义 Learn Pace 移动端应用的一级 4 Tab 导航结构、默认问答页以及沉浸式子页面路由行为，为 LF01 与 LF02 功能提供稳定一致的应用导航壳。
+定义移动端应用的左侧一级导航、默认问答页和子页面返回行为。用户可以从同一入口访问学习工具和本地会话，并在切换页面时保留当前任务的上下文。
 
 ## Requirements
 
-### Requirement: Four-tab primary navigation
-应用 SHALL 按「学习」「问答」「精通之路」「我的」顺序提供且仅提供四个底部一级 Tab。每个 Tab SHALL 显示统一风格的线性图标与文字标签，并随选中状态切换颜色。启动时 MUST 默认进入「问答」，切换一级 Tab 时 MUST 保留其他 Tab 的活动状态。
+### Requirement: Sidebar primary navigation
+应用 SHALL 以左侧抽屉作为唯一的一级导航，提供「问答」「学习记录」「精通之路」「记忆」「知识库管理」与「我的」入口。侧栏 SHALL 标明当前页面，并提供本地会话搜索、历史与新建对话操作。切换一级页面 MUST 保留已有页面的活动状态。
 
 #### Scenario: Launching the app opens chat
 - **WHEN** 用户启动应用
-- **THEN** 应用直接进入「问答」Tab，不弹出任何场景选择页
-- **AND** 底部四个一级 Tab 均展示统一风格的线性图标与中文标题，当前「问答」高亮为主色
+- **THEN** 应用直接进入「问答」
+- **AND** 打开侧栏时「问答」高亮为主色
 
-#### Scenario: User switches between primary tabs
-- **WHEN** 用户在任意一级 Tab 之间切换（例如从「问答」切换到「精通之路」再切回「问答」）
-- **THEN** 应用显示对应 Tab 页面，且原 Tab 内已加载的数据或输入状态不被重置
+#### Scenario: User switches between primary screens
+- **WHEN** 用户从侧栏切换到「记忆」或另一个一级页面后返回原页面
+- **THEN** 原页面保留已加载的数据、筛选和输入状态
 
 ### Requirement: Immersive route support and safe-area layout
-The navigation structure SHALL reserve dedicated full-screen routes (hiding the bottom tab bar) for new mastery goal creation (`mastery/new`), the mastery path page and its sessions (`mastery/[pathId]/...`), and Little Tutor side chats, and all screens MUST respect Android system status bar and bottom navigation safe areas.
+应用 SHALL 为新建精通目标、精通详情、精通会话、小老师侧聊以及记忆工作台子页面（记忆首页 `/memory`、L1 镜像 `/memory/l1`、L2/L3 工作台 `/memory/l2/[surface]` 与 `/memory/l3/[slot]`、记忆图谱 `/memory/graph`、记忆设置 `/settings/memory`）提供独立路由支持。一级页面和子页面 MUST 遵守系统状态栏与底部手势导航的安全区域。
 
-#### Scenario: Returning from a secondary route restores tab context
-- **WHEN** 用户从一级 Tab 进入子页面（例如从「问答」进入小老师侧聊或 `mastery/new`）后按系统返回键或返回按钮
-- **THEN** 应用准确返回来源 Tab，且底部 4 Tab 栏恢复可见
+#### Scenario: Returning from a secondary route restores page context
+- **WHEN** 用户进入记忆子页面或其它子页面后按系统返回键或页头返回按钮
+- **THEN** 应用返回来源页面并保留页面状态

@@ -2,6 +2,28 @@
 
 > 本地优先的个性化学习 Agent 项目。以 [DeepTutor](https://github.com/HKUDS/DeepTutor) 的学习业务为参考，借鉴 [DeepTutor Lite](https://github.com/leonyvon/deeptutor-lite) 的轻量化 Agent 实现与 [Cherry Studio Mobile](https://github.com/CherryHQ/cherry-studio-app) 的移动端本地 Agent 架构。
 
+## 双应用开发
+
+| 根目录 | 开发入口 | 用途 |
+| --- | --- | --- |
+| [`repo/learn-pace-mobile/`](repo/learn-pace-mobile/) | [Expo 客户端与构建指南](repo/learn-pace-mobile/apps/mobile/README.md) | 自有 Learn Pace 应用，也是新学习能力的验证入口。应用界面在 `apps/mobile/`，领域逻辑、应用服务、运行时和存储适配在 `packages/`。 |
+| [`repo/deeptutor-mobile/`](repo/deeptutor-mobile/) | [DeepTutor 移动端构建指南](repo/deeptutor-mobile/apps/mobile/README.md) | 自有 fork [kms9/DeepTutor](https://github.com/kms9/DeepTutor) 的 `mobile-app` 子模块。移动端在 `apps/mobile/`，依赖同仓库的共享协议与 DeepTutor API。 |
+
+1. 两个应用并行开发。计划在两边交付的能力先在 Learn Pace 实现并验证，记录用户行为、数据约定和验收用例。
+2. 验证通过后，从子模块的 `mobile-app` 基线建立开发分支，按 DeepTutor 的 API、会话和存储架构适配，再在 DeepTutor 移动端独立验收。
+3. 两个应用都可以有自己的能力。按能力记录交付范围和各端验收状态，Learn Pace 可以继续维护 DeepTutor 移动端尚未提供的逻辑。
+
+Learn Pace 使用自己的 pnpm 工作区。从仓库根目录执行：
+
+```bash
+cd repo/learn-pace-mobile
+corepack pnpm install --frozen-lockfile
+corepack pnpm test
+corepack pnpm typecheck
+```
+
+DeepTutor 移动端在 `repo/deeptutor-mobile/apps/mobile/` 使用自己的 npm 依赖和构建命令。迁移代码在子模块仓库中提交，提交可从团队使用的远端获取后，再在主仓库更新子模块指针。
+
 ## 项目定位
 
 Learn Pace 的目标是在移动设备上独立运行 **Agent 调度与学习业务逻辑**，不要求用户额外在服务器、NAS、电脑或局域网内安装和维护 DeepTutor 的 Python/FastAPI 业务后端。
@@ -63,7 +85,7 @@ Mobile UI
          └── Model Provider Adapter ───► 外部模型 API（首期 DeepSeek Flash）
 ```
 
-已确认技术方向：**React Native / Expo + TypeScript + SQLite**；Agent Runtime 主选最新版 **Pi Durable**（`@earendil-works/pi-durable`），参考并直接复用已获作者明确授权的 Cherry Studio Mobile 移动端适配代码与设计。首期模型仅需确保 **DeepSeek Flash** 接入；开发推进上采用“主流程先行、事务控制后置”策略——先跑通 LF01/LF02 主流程，再统一补齐事务控制、CAS、幂等与恢复加固。当前**尚未完成可运行客户端**，即将进入 M1 真机验证。
+Learn Pace 使用 **React Native / Expo + TypeScript + SQLite**，以 **Pi Durable**（`@earendil-works/pi-durable`）作为 Agent Runtime，并接入 **DeepSeek Flash**。LF01 与 LF02 已有可运行的客户端实现。设备构建和历次真机验收见 [Learn Pace 移动端指南](repo/learn-pace-mobile/apps/mobile/README.md)。
 
 ## 上游项目与参考关系
 
@@ -83,6 +105,7 @@ DeepTutor Lite 仅作为轻量化提取参考，不是 Learn Pace 的运行时�
 | 本地路径 | 上游 | 用途 |
 | --- | --- | --- |
 | `upstream/deeptutor` | [HKUDS/DeepTutor](https://github.com/HKUDS/DeepTutor) | LF01/LF02 学习流程、领域模型、Agent 与工具源码 |
+| `repo/deeptutor-mobile` | [kms9/DeepTutor · mobile-app](https://github.com/kms9/DeepTutor/tree/mobile-app) | DeepTutor 移动端。远程为自有 fork，`mobile-app` 与官方同名分支对齐。 |
 | `upstream/deeptutor-lite` | [leonyvon/deeptutor-lite](https://github.com/leonyvon/deeptutor-lite) | Pi Agent Core / Pi AI、轻量 Harness、Skills / Tools、LF01 / LF02 提取参考 |
 | `upstream/cherry-studio-mobile` | [CherryHQ/cherry-studio-app](https://github.com/CherryHQ/cherry-studio-app) | React Native / Expo、Pi Durable、本地数据和移动构建参考 |
 
@@ -101,12 +124,19 @@ git submodule update --init --recursive
 需要评估上游更新时手动推进引用并审阅差异：
 
 ```bash
-git submodule update --remote -- upstream/deeptutor upstream/deeptutor-lite upstream/cherry-studio-mobile
+git submodule update --remote -- upstream/deeptutor repo/deeptutor-mobile upstream/deeptutor-lite upstream/cherry-studio-mobile
 git status
 # 确认上游变化后，另行提交子模块指针更新。
 ```
 
 子模块是 **gitlink（mode 160000）**，主仓库记录的是上游 Commit SHA，并不把各上游项目的全部源码复制到主仓库。首次克隆会下载对应源码，体积和耗时取决于上游仓库及其历史；不需要源码时可以先普通 `git clone`，再按需初始化子模块。
+
+## 移动端文档
+
+以仓库中的 Markdown 为准。更新正文或配图后，同步到对应的飞书文档。
+
+- [产品说明](docs/mobile-product.md) · [飞书产品说明](https://kms9.feishu.cn/wiki/Kwdzwxg8zi4YYDkaQoccUvmFn4d)
+- [使用指南](docs/mobile-guide.md) · [飞书使用指南](https://kms9.feishu.cn/wiki/SwSFwT13niivxGkedY9cAqhonIg)
 
 ## 产品设计文档（V0.2）
 

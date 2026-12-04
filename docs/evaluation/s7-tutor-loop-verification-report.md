@@ -91,7 +91,7 @@ TTFT 从 Runtime 回合发起计到首个公开 `text_delta` 或 `tool_call`，�
 
 ## 复跑
 
-从仓库根执行 Node 基准。脚本读取根目录 `.env`，运行指标和人工复核材料写入被 Git 忽略的 `tmp/s7-verify/`。重跑前先移开同名样本，保留既有记录。
+从 `repo/learn-pace-mobile/` 执行 Node 基准。脚本读取该目录的 `.env`，运行指标和人工复核材料写入仓库根目录下被 Git 忽略的 `tmp/s7-verify/`。重跑前先移开同名样本，保留既有记录。
 
 ```sh
 corepack pnpm --filter @learn-pace/runtime exec node --import tsx ../../scripts/s7-verify/run-node-benchmark.ts

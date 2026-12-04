@@ -7,11 +7,11 @@
 ## Requirements
 
 ### Requirement: Consistent local snapshot export with manifest and checksum
-应用 SHALL 导出 `format_version: 2`、`schema_version: 8` 的自包含本地备份，包含全部 13 张持久化表（原 11 表加上 `provider_connections` 与 `source_bindings`）的一致性快照。模型配置（`credentialRef: null`）与外部知识库连接（`credential_ref: null`）MUST 显式标记为未绑定凭据，备份 MUST NOT 包含任何 `SecureStore` 凭据或签名下载 URL。清单 `manifest` SHALL 记录格式与 Schema 版本、`app_version`、`exported_at`、各表实体计数和 `includes_credentials: false`。备份 SHALL 包含覆盖规范化 `{ manifest, payload }` 的 SHA-256 摘要；超过 20 MiB 时 MUST 拒绝导出。
+应用 SHALL 导出 `format_version: 2`、`schema_version: 12` 的自包含本地备份，包含全部 19 张持久化表（含带有可空 `compressed_summary` 与 `summary_up_to_msg_id` 的 `sessions` 与五张记忆表）的一致性快照。模型配置（`credentialRef: null`）与外部知识库连接（`credential_ref: null`）MUST 显式标记为未绑定凭据，备份 MUST NOT 包含任何 `SecureStore` 凭据或签名下载 URL。清单 `manifest` SHALL 记录格式与 Schema 版本、`app_version`、`exported_at`、各表实体计数和 `includes_credentials: false`，并包含覆盖规范化 `{ manifest, payload }` 的 SHA-256 摘要；超过 20 MiB 时 MUST 拒绝导出。
 
 #### Scenario: Exporting a complete learning backup
 - **WHEN** 用户在「我的」点击「导出本地备份」
-- **THEN** 系统生成 `format_version: 2`、`schema_version: 8`、包含全部 13 张表数据、实体计数摘要（含知识卡、技能与知识库连接/绑定计数）及覆盖 `manifest` 与 `payload` 的 SHA-256 校验值的一致性备份文件，所有外部连接均标记为未绑定凭据与断开态
+- **THEN** 系统生成 `format_version: 2`、`schema_version: 12`、包含全部 19 张表与精通会话压缩摘要、实体计数摘要及 SHA-256 校验值的一致性备份文件
 - **AND** 应用通过系统分享或文件保存将备份交付给用户
 
 ### Requirement: Credential exclusion and explicit unbound state
@@ -30,27 +30,43 @@
 - **THEN** 恢复时网关 A 的 Key 未被删除，但被记为退役；保存新 Key 成功后，网关 A 的 Key 从 `SecureStore` 中删除，配置只引用新 Key
 
 ### Requirement: Restore preview and integrity validation
-覆盖任何本地数据前，应用 SHALL 校验文件大小（至多 20 MiB）、JSON 语法、`format_version` 与 `schema_version` 兼容性（支持 `format_version: 2` 下的 `schema_version: 8` 13 表与 `schema_version: 7` 11 表，以及历史 `format_version: 1` 下的 `schema_version: 5` 7 表与 `schema_version: 6` 8 表），按原始 `{ manifest, payload }` 校验 SHA-256 摘要并预览导出时间、实体计数与空库/停用/需重连提示。超限、被篡改、损坏或未来版本 MUST 被拒绝并保留原数据。
+覆盖任何本地数据前，应用 SHALL 校验文件大小（至多 20 MiB）、JSON 语法、`format_version` 与 `schema_version` 兼容性（支持 `format_version: 2` 下的 `schema_version: 12` 与 `11` 19 表、`10` 14 表、`9`/`8` 13 表、`7` 11 表，以及历史 `format_version: 1` 下的 `6` 8 表与 `5` 7 表），按原始 `{ manifest, payload }` 校验 SHA-256 摘要与 `sessions.compressed_summary` 合法性并展示预览。超限、被篡改、损坏或未来版本 MUST 被拒绝并保留原数据。
 
 #### Scenario: Previewing a valid backup before confirmation
 - **WHEN** 用户在「我的」选择一个有效的本地备份文件（`format_version: 2` 或兼容的旧版 `format_version: 1`）
-- **THEN** 应用弹出恢复预览，展示导出时间、路径/会话/消息/证据/知识卡/技能/知识库绑定数量以及将覆盖当前本地数据的提示（明确技能恢复后默认停用、知识库需重新连接授权，旧版无对应表时提示将为空），等待用户二次确认
+- **THEN** 应用弹出恢复预览，展示导出时间、各实体计数与覆盖提示，等待用户二次确认
 
 #### Scenario: Rejecting a tampered manifest or payload
-- **WHEN** 用户选择的备份文件超过 20 MiB，或 `manifest`（如计数或导出时间）或 `payload` 任一语义字段被篡改、JSON 损坏、`format_version` 或 `schema_version` 高于当前支持版本
-- **THEN** 系统拒绝恢复并展示明确失败原因，当前本地学习数据、技能、知识库连接与凭据保持完全不变
+- **WHEN** 用户选择的备份文件超过 20 MiB，或 `manifest`、`payload`（含非法 `compressed_summary` JSON）被篡改、损坏或版本高于当前支持版本
+- **THEN** 系统拒绝恢复并展示明确失败原因，当前本地数据与凭据保持完全不变
 
 #### Scenario: Restoring a legacy v1 schema v5 backup
-- **WHEN** 用户在当前 v8 应用中选择一份由 M2-B（`format_version: 1`、`schema_version: 5`、仅含 7 张表）导出的有效旧备份并确认恢复
-- **THEN** 应用先按原始 v1 格式通过完整性校验，再将缺失的 `knowledge_cards`、技能表与 `provider_connections`/`source_bindings` 归一化为空列表并完成原子恢复，全部既有路径、会话与进度完整可用且不残留旧绑定
+- **WHEN** 用户在当前 v12 应用中选择一份有效 v1 schema v5 旧备份并确认恢复
+- **THEN** 应用按原始 v1 格式校验后，将缺失表归一化为空、会话扩展列（`persona_id`/`compressed_summary`/`summary_up_to_msg_id`）归一化为空并原子完成恢复
 
 #### Scenario: Restoring a legacy v1 schema v6 backup
-- **WHEN** 用户在当前 v8 应用中选择一份由 M2-C（`format_version: 1`、`schema_version: 6`、含 8 张表）导出的有效旧备份，在预览确认技能与外部知识库将为空后执行恢复
-- **THEN** 应用先按原始 v1 格式通过完整性校验，再将缺失的技能表与 `provider_connections`/`source_bindings` 归一化为空列表并完成原子恢复，既有路径、会话、进度与知识卡完整可用
+- **WHEN** 用户在当前 v12 应用中选择一份有效 v1 schema v6 旧备份并确认恢复
+- **THEN** 应用按原始 v1 格式校验后，将缺失表与会话扩展列归一化为空并原子完成恢复
 
 #### Scenario: Restoring a v2 schema v7 backup into a v8 database
-- **WHEN** 用户在当前 v8 应用中选择一份由 Change 13（`format_version: 2`、`schema_version: 7`、含 11 张表）导出的有效备份并确认恢复
-- **THEN** 应用先按原始 v2 schema v7 格式通过完整性与 Skill 包校验，再将缺失的 `provider_connections` 与 `source_bindings` 归一化为空列表并完成原子恢复，所有恢复的 Skill 默认停用
+- **WHEN** 用户在当前 v12 应用中选择一份有效 v2 schema v7 旧备份并确认恢复
+- **THEN** 应用按原始 v2 schema v7 格式校验后，将缺失表与会话扩展列归一化为空并原子完成恢复，恢复的 Skill 默认停用
+
+#### Scenario: Restoring marketplace and legacy skill sources
+- **WHEN** 用户恢复一份含市场技能的 v9 备份，或恢复既有 v8 备份
+- **THEN** 应用校验并保留技能来源与固定版本，恢复后的技能及绑定停用，缺失表与会话扩展列归一化为空/默认
+
+#### Scenario: Restoring a v2 schema v9 backup into a v10 database
+- **WHEN** 用户在当前 v12 应用中选择一份有效 v2 schema v9 旧备份并确认恢复
+- **THEN** 应用按原始 v9 格式校验后，将缺失表与会话扩展列归一化为空并原子完成恢复
+
+#### Scenario: Restoring a v2 schema v10 backup into a v11 database
+- **WHEN** 用户在 v11 应用中选择一份有效 `format_version: 2`、`schema_version: 10`（14 表）的旧备份并确认恢复
+- **THEN** 应用按原始 v10 格式通过完整性校验后，预览提示记忆数据为空、记忆设置使用默认值，确认后将缺失的 5 张记忆表归一化为空列表并原子完成恢复
+
+#### Scenario: Restoring a v2 schema v11 backup into a v12 database
+- **WHEN** 用户在 v12 应用中选择一份有效 `format_version: 2`、`schema_version: 11`（19 表）的旧备份并确认恢复
+- **THEN** 应用按原始 v11 格式校验后，将全部会话的 `compressed_summary` 与 `summary_up_to_msg_id` 归一化为 `null` 并原子完成恢复，原有记忆与学习数据完整保留
 
 ### Requirement: Atomic restore with reconciliation and write exclusion
 恢复期间 MUST 独占全局写入权限以阻止并发写入。应用 MUST 在全局写入互斥期间先校验备份文件，校验失败时保留原有数据。数据表替换与对账 MUST 在同一原子事务内完成，任一步骤失败时整体回滚并保留原有数据。恢复成功后，应用 SHALL 重建内存中的服务实例并丢弃恢复前的内存状态，例如尚未提交的大纲预览。
@@ -96,3 +112,45 @@
 #### Scenario: Restoring a v2 schema v8 backup never auto-reuses local IMA credentials
 - **WHEN** 本机已配置 `ima` 连接，用户恢复一份包含 `provider_connections` 与 `source_bindings` 的有效 v8 备份
 - **THEN** 恢复后所有外部连接均处于未连接待重连态且 `credential_ref = null`，历史引用快照可离线浏览，原历史外部正文默认不自动外发，本机旧 `ima` 凭据在恢复期间不被删除且记为退役直到用户重新配置凭据
+
+### Requirement: Teaching preferences in local backups
+
+本机已保存的学习偏好 SHALL 随显式导出的本地备份携带。导出说明和恢复预览 SHALL 标明是否包含这份本机偏好。恢复确认后 SHALL 按备份替换当前值。若合法备份没有本机偏好，预览 SHALL 提示恢复后使用默认值，恢复成功后 SHALL 使用默认值。
+
+#### Scenario: Restoring a backup with teaching preferences
+
+- **WHEN** 用户导出包含语言与示例偏好的备份，再预览并恢复到另一台设备
+- **THEN** 预览显示包含本机学习偏好，恢复后的设置和下一轮模型请求读取备份中的值
+
+#### Scenario: Restoring a backup made before preferences were introduced
+
+- **WHEN** 设备上已有学习偏好，用户预览一份受支持但未含本机偏好的旧备份
+- **THEN** 预览提示恢复后使用默认值，取消恢复保留当前值，确认并恢复成功后使用默认值
+
+### Requirement: Persona library and conversation selections in local backups
+
+本机自定义 Persona 档案及会话中已保存的风格引用 SHALL 随显式导出的本地备份携带。恢复预览 SHALL 标明是否包含自定义风格及会话风格选择。恢复后系统 SHALL 按备份恢复自定义档案和风格引用，内置风格由应用提供。旧备份中缺少的会话选择或缺少对应档案的引用 SHALL 解析为「默认」。
+
+#### Scenario: Restoring a custom style and an independent built-in selection
+
+- **WHEN** 备份含一条使用自定义风格的问答和一条选用 `teacher` 的精通会话，用户在另一台设备确认恢复
+- **THEN** 本机库包含该自定义风格，两个会话各自恢复原选择
+
+#### Scenario: Restoring a legacy backup or an unavailable persona reference
+
+- **WHEN** 恢复一份受支持但没有 Persona 数据的旧备份，或某会话的风格引用缺少对应档案
+- **THEN** 相关会话显示「默认」并可继续对话
+
+### Requirement: Memory documents, traces, and settings in local backups
+本地已保存的 L2/L3 记忆文档、增量指纹元数据、L1 快照基线与变更日志、事件 Trace 及 `memory-settings` 配置 SHALL 随显式导出的 v11 本地备份携带。恢复前 MUST 校验记忆文档层级（`L2`/`L3`）与键名合法性及设置 JSON 合法性；恢复成功后 SHALL 丢弃恢复前内存中任何运行中的记忆整理状态或 Undo 检查点栈。
+
+#### Scenario: Restoring a v11 backup preserves memory docs and clears prior in-memory undo stack
+- **WHEN** 用户导出包含 L2 `chat`、L3 `profile`/`preferences` 与自定义记忆设置的 v11 备份，并在另一台设备或重置后恢复
+- **THEN** 预览显示记忆文档数量，恢复后 L2/L3 文档、增量游标、快照与记忆设置完整可用，且恢复前的内存整理任务与撤销栈被清空
+
+### Requirement: Six-field learner profile and mastery knowledge references in local backups
+本地备份导出与恢复前校验 SHALL 覆盖 `settings["learner_account_profile"]` 与精通路径 `topic_sources` 中的 `knowledge_base` 只读引用，并确保不包含任何外部知识库凭据。恢复预览 SHALL 标明备份是否包含学习者基础档案；恢复旧版不含基础档案的备份时 SHALL 将基础档案归一化为空，恢复含知识库引用的精通路径后外部连接保持断开待重连。
+
+#### Scenario: Restoring a backup containing six-field learner profile and mastery KB reference
+- **WHEN** 用户导出包含基础学习档案与绑定了 IMA 知识库的精通路径的本地备份，并在另一设备预览与恢复
+- **THEN** 预览显示包含学习者基础档案，恢复后 6 字段档案完整还原生效，精通路径大纲与进度完整可用且外部知识库处于未连接待重连状态

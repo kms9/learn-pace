@@ -6,7 +6,7 @@
 
 - **LF01 核心流程相近，交互差异中等。** 两边都有多轮对话、流式输出、历史和选文子会话。Learn Pace 将父上下文限制为选文及来源提问，并由本地存储恢复中断，支持用户确认后回引或从选文创建目标。
 - **LF02 保留核心评估语义，产品编排差异较大。** 题卡落库即结束本轮、定量掌握门槛与间隔算法均有上游依据。Learn Pace 把上游导师驱动的会话编排收敛为手机端表单、明确确认、Host 准入和专用复习队列。
-- **数值一致性的边界是领域算法。** 现有黄金样本验证掌握度计算和一条 `memory` 调度轨迹。评分如何生成证据、何时调度、何时退出复习队列，仍需按 Change 的应用层验收验证。[数值对照测试](../../packages/domain/src/__tests__/parity.test.ts#L33) · [M2 路线图](../../openspec/ROADMAP.md)
+- **数值一致性的边界是领域算法。** 现有黄金样本验证掌握度计算和一条 `memory` 调度轨迹。评分如何生成证据、何时调度、何时退出复习队列，仍需按 Change 的应用层验收验证。[数值对照测试](../../repo/learn-pace-mobile/packages/domain/src/__tests__/parity.test.ts#L33) · [M2 路线图](../../openspec/ROADMAP.md)
 
 ## LF01 · 自由问答与 Little Tutor
 
@@ -44,10 +44,10 @@ Lite 的诊断可以插入虚拟正确记录，定性工具也能接收 Agent �
 | 失去门槛与保持风险 | 独立复习进入共用门槛。用现有公式复算，三次定量独立答对为 `100%`，再独立答错一次约为 `71.4%`。定性 `partial` 会使掌握回落，其 `quality = 0.5` 恰好等于失误阈值，故不能据此断言 `lapse_count` 增加。辅助作答保留原掌握结论 |
 | 补救与再入队 | OpenSpec 已采用掌握回落后退出可见复习队列、保留历史、从 Review 跳回 Study 的做法。补救入口以原知识点为焦点，服从先修准入和待答恢复。重新达标时按当前保存的调度状态回到复习队列。用户结算以实际处理的 Review 题卡为准 |
 
-上游依据见[定量评分与调度](../../upstream/deeptutor/deeptutor/learning/service.py#L580)和[定性状态更新](../../upstream/deeptutor/deeptutor/learning/service.py#L2928)。Learn Pace 依据见[质量解析](../../packages/domain/src/scheduler.ts#L109)、[同会话与失误分支](../../packages/domain/src/scheduler.ts#L326)、[Change 3 先修准入](../../openspec/changes/m2a-lf02-goal-and-outline/design.md#L38)、[Change 4 评分管线](../../openspec/changes/m2a-lf02-study-and-assessment/design.md#L53)、[Change 5 复习与补救](../../openspec/changes/m2a-lf02-review-loop/design.md#L23)和[Change 6 首页投影](../../openspec/changes/m2a-home-projections-and-polish/design.md#L20)。
+上游依据见[定量评分与调度](../../upstream/deeptutor/deeptutor/learning/service.py#L580)和[定性状态更新](../../upstream/deeptutor/deeptutor/learning/service.py#L2928)。Learn Pace 依据见[质量解析](../../repo/learn-pace-mobile/packages/domain/src/scheduler.ts#L109)、[同会话与失误分支](../../repo/learn-pace-mobile/packages/domain/src/scheduler.ts#L326)、[Change 3 先修准入](../../openspec/changes/m2a-lf02-goal-and-outline/design.md#L38)、[Change 4 评分管线](../../openspec/changes/m2a-lf02-study-and-assessment/design.md#L53)、[Change 5 复习与补救](../../openspec/changes/m2a-lf02-review-loop/design.md#L23)和[Change 6 首页投影](../../openspec/changes/m2a-home-projections-and-polish/design.md#L20)。
 
 ## 当前代码与验证边界
 
-- **已落地**。Change 1 的四 Tab、SQLite、SecureStore，M1 的 Pi Durable 流式取消、公开题卡及比例题恢复与规则评分。M1 验证工作台仍使用其独立的证据重放路径。[M1 工作台](../../packages/app-host/src/study-workbench.ts#L143) · [Android 验收记录](../../apps/mobile/README.md#L35)
-- **已规划**。P02 正式问答和 Little Tutor、P04 正式建目标、P06 正式 Outline／Study／Review、跨页投影和真机完整闭环。当前 P02 为只读历史入口，P04 与 P06 为占位界面。[P02](<../../apps/mobile/app/(tabs)/chat.tsx#L6>) · [P04](../../apps/mobile/app/path/new.tsx#L4) · [P06](<../../apps/mobile/app/path/[pathId]/workbench.tsx#L6>)
+- **已落地**。Change 1 的四 Tab、SQLite、SecureStore，M1 的 Pi Durable 流式取消、公开题卡及比例题恢复与规则评分。M1 验证工作台仍使用其独立的证据重放路径。[M1 工作台](../../repo/learn-pace-mobile/packages/app-host/src/study-workbench.ts#L143) · [Android 验收记录](../../repo/learn-pace-mobile/apps/mobile/README.md#L35)
+- **已规划**。P02 正式问答和 Little Tutor、P04 正式建目标、P06 正式 Outline／Study／Review、跨页投影和真机完整闭环。本次审查时 P02 为只读历史入口，P04 与 P06 为占位界面。[P02](https://github.com/kms9/learn-pace/blob/c26ef577631f1ee6bf016bebefd0a33cdbdc120b/apps/mobile/app/%28tabs%29/chat.tsx#L6) · [P04](https://github.com/kms9/learn-pace/blob/c26ef577631f1ee6bf016bebefd0a33cdbdc120b/apps/mobile/app/path/new.tsx#L4) · [P06](https://github.com/kms9/learn-pace/blob/c26ef577631f1ee6bf016bebefd0a33cdbdc120b/apps/mobile/app/path/%5BpathId%5D/workbench.tsx#L6)
 - **验证证据**。源码审查时 `corepack pnpm test` 的 59 项测试全部通过。跨项目数值断言、当前首期运行时测试和 M1 真机记录分别提供局部证据。完整流程验收依据 AC-01、AC-02、AC-03、AC-04 与 AC-06。[验收标准](../prd/09-acceptance-criteria.md#L7)

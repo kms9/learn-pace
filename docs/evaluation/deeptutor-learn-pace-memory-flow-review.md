@@ -1,0 +1,42 @@
+# DeepTutor 与 Learn Pace 学习记忆流程实测对比
+
+本轮在 DeepTutor 源码版本 `1284116f9` 的本地 Chrome 实例和 Learn Pace 当前工作区构建的 Android 实机应用上操作。两个环境均使用独立数据和测试身份，经本地代理调用同一个 DeepSeek Flash 模型。场景是学习异分母分数加法，在正式题卡选择 `1/6`，另在普通问答报告一次独立练习作答 `2/5`，并明确要求长期用英文讲解数学公式。资料页使用空资料开始，方便判断实际写入来自哪个动作。
+
+页面证据包含浏览器截图、Android 截图和可访问性树。数据证据包含 DeepTutor 的 HTTP 快照与 SSE 事件、Learn Pace 实机 SQLite 快照、两边实际送往模型的请求。DeepTutor 后端单槽位测试使用真实 WebSocket 请求参数探针，和页面入口结果分别记录。[DeepTutor 页面顺序](../../tmp/flow-parity/deeptutor/page-sequence.json) · [DeepTutor 模型请求](../../tmp/flow-parity/deeptutor/model.jsonl) · [Learn Pace 模型请求](../../tmp/flow-parity/learn-pace/model.jsonl) · [结构化复核结果](../../tmp/flow-parity/verified-observations.json)
+
+## 一、DeepTutor 实际操作
+
+1. **账号档案与权限。** 测试学习者在「设置 → 学习档案」填写年龄、年级、课程、语言、阅读水平、讲解风格。点「存草稿」后档案接口仍为空，点「应用更改」后六项落盘。该实例的学习者预设允许普通聊天和沉浸式阅读。精通页面能创建目标，但导师回合提示当前模式未获授权，记忆 API 返回 403。精通和记忆闭环随后在隔离管理员账号完成。[档案已应用](../../tmp/flow-parity/deeptutor/02-account-learner-profile-applied.png) · [预设账号拦截](../../tmp/flow-parity/deeptutor/08-learner-preset-mastery-blocked.png) · [存储与权限响应](../../tmp/flow-parity/deeptutor/data-before-study.json)
+2. **建立主题与大纲。** 「学习 → 新建学习 → 精通之路」打开目标与资料两步表单。资料可见知识库、收藏夹、书籍、题库、聊天、笔记本草稿。本轮手动向编辑大纲会话发送学习背景，导师调用 `mastery_profile`、`mastery_build`，实际生成一个模块和一个程序型知识点。主题接口显示路径档案已有基础、目标、时间预算和先讲后考，下一步为 `teach`。点「学习」后同一会话保留大纲历史。[资料页](../../tmp/flow-parity/deeptutor/06-mastery-sources.png) · [大纲结果](../../tmp/flow-parity/deeptutor/11-outline-ready.png) · [主题接口](../../tmp/flow-parity/deeptutor/data-admin-after-outline.json)
+3. **出题、提交、收集证据。** 题卡中的 `B` 是 `1/6`，`D` 是 `5/6`。待作答时 L1 测验为空。选 B 点「提交」后，L1 新增一个测验镜像实体，正文包含题干、用户答案 B、正确答案 D、讲解，元数据标记 `is_correct=false`。导师反馈后生成第二张题卡，主题接口仍为 `answer_pending`，等待的题目已变为 `1/4 + 1/6`。L1 点「刷新」会提交快照基线并生成「新增」变更；刷新前就能看见实体。[题卡](../../tmp/flow-parity/deeptutor/13-quiz-pending.png) · [刷新后的变更](../../tmp/flow-parity/deeptutor/19-l1-quiz-changes.png) · [判分后接口](../../tmp/flow-parity/deeptutor/data-admin-after-score.json)
+4. **普通问答写入显式偏好。** 单独开普通聊天，陈述另一份练习作答 `2/5` 并要求记住英文公式偏好。回复显示「保存记忆」工具，偏好写入 `L3/preferences.md`，脚注指向 `chat:<trace-id>`。记忆工作台 L3 标签只展示近期总结、用户画像、知识 Scope，显式偏好可经 API 和工具取回。[聊天动作](../../tmp/flow-parity/deeptutor/17-chat-explicit-preference.png) · [偏好数据](../../tmp/flow-parity/deeptutor/data-after-incremental.json)
+5. **从 L1 整理到 L2 和 L3。** 「个性化 → 记忆」进入三层工作台。L1/L2 有七个模块，桌面文档与 LLM 工作区并排，支持渲染、带行号、原文编辑、运行预算、模型选择、查看输入输出、撤销和重置。点运行后，浏览器请求创建任务，SSE 回放整理事件，服务器写 Markdown 与游标 JSON。单次测得 L2 问答 12 条、测验 1 条。L1 问答包括精通会话，因此 L2 问答也归纳了大纲、教学偏好和测验过程。L3 首次画像 6 条，其中 5 条仅引用 `chat`。L2 测验把“未先通分”写成作答过程，尽管学员只点了选项。[L2 测验与运行](../../tmp/flow-parity/deeptutor/20-l2-quiz-run.png) · [L3 画像](../../tmp/flow-parity/deeptutor/22-l3-profile.png) · [L2/L3 文档](../../tmp/flow-parity/deeptutor/data-after-incremental.json)
+6. **检查、增量、溯源。** 实际运行画像「检查」，模型输入把裸引用 `chat` 和 `quiz` 显示成 `malformed L2 id`。在同一个普通聊天会话追加「七格纸带」，L1 实体 ID 不变、内容和指纹已变，再运行 L2 显示 `total=3, new=0`，SSE 表明无新输入。画像的 `quiz` 脚注可进入 L2 测验；该 L2 文档的多段 ID 引用在页面上显示为普通文本，可从模块导航另行进入 L1。图谱实测渲染出 35 个节点，悬停可预览，点击可锁定关系。[检查事件](../../tmp/flow-parity/deeptutor/data-profile-audit-events.txt) · [增量事件](../../tmp/flow-parity/deeptutor/data-incremental-run-events.txt) · [L2 脚注](../../tmp/flow-parity/deeptutor/32-citation-l3-to-l2-quiz.png) · [图谱节点选择](../../tmp/flow-parity/deeptutor/36-memory-graph-selected.png)
+7. **聊天读取与当轮上下文。** 普通聊天要求调用 `read_memory`，实际工具回包带回非空 L3 文档，包括显式偏好。本次资源菜单和 `@` 菜单未提供记忆项。另用真实 WebSocket 请求把 `memory_references` 限定为 `["profile"]`，首个实际模型请求的 `[Runtime context: memory]` 仍带了近期总结、画像、知识范围和显式偏好四份文档。这项结论来自传输探针。[资源菜单](../../tmp/flow-parity/deeptutor/23-chat-resources-menu.png) · [按需读取](../../tmp/flow-parity/deeptutor/25-chat-read-memory.png) · [单槽位探针](../../tmp/flow-parity/deeptutor/single-slot-probe.jsonl)
+
+## 二、Learn Pace 实际操作
+
+1. **本机偏好。** 「学习偏好」中保存中文、简洁、优先举例，页面另有回答风格库。题卡及导师回复实际按中文运行。路径学习档案和显式长期偏好随后通过各自入口产生。[Android 学习偏好](../../tmp/flow-parity/learn-pace/01-device-preferences.png)
+2. **建立主题与大纲。** 侧栏「精通之路 → 新建目标」打开目标与资料两步表单，资料页显示知识卡、问答会话及可输入的文本笔记。创建后导师开场询问基础、目标、时间与教学次序。回复学习背景后形成一个程序型知识点，SQLite 路径档案保存已有基础、目标、每周一小时和先讲后考。点「开始学习」后，SQLite 从一条大纲会话增加了一条学习会话。[资料页](../../tmp/flow-parity/learn-pace/04-mastery-sources.png) · [大纲会话](../../tmp/flow-parity/learn-pace/06-outline-ready.png) · [SQLite 大纲快照](../../tmp/flow-parity/learn-pace/db-after-outline/rows.json)
+3. **出题、判分、收集证据。** 题卡中的 `A` 是 `1/6`，`B` 是 `5/6`。提交前题卡为 `awaiting_input`，路径正式评估为空。点「提交作答」后题卡先显示正确项和反馈，SQLite 已写 `graded` 与一条 `incorrect` 的学习证据，此时导师仍在生成后续回复。记录中的原答是 `A`，L1 以题卡选项还原为「作答：A · 1/6」，反馈另列。导师也追加了一张新题，路径页显示「完成导师正在等待的回答」，按钮「回到原会话作答」。[题卡](../../tmp/flow-parity/learn-pace/07-quiz-pending.png) · [判分画面](../../tmp/flow-parity/learn-pace/08-quiz-feedback.png) · [SQLite 判分快照](../../tmp/flow-parity/learn-pace/db-after-score/rows.json) · [下一步](../../tmp/flow-parity/learn-pace/09-learning-next.png)
+4. **普通问答写入显式偏好。** 新开问答提交独立练习的 `2/5` 和英文公式偏好。SQLite 保存独立 LF01 会话、`chat:query` 与 `chat:preference_stated` 事件，以及一份 `L3/preferences`。记忆首页可直接打开「显式偏好」。[问答页面](../../tmp/flow-parity/learn-pace/10-chat-explicit-preference.png) · [SQLite 偏好快照](../../tmp/flow-parity/learn-pace/db-after-preference/rows.json)
+5. **从 L1 整理到 L2 和 L3。** 「侧栏 → 记忆」能看四类活动、四个长期槽位和图谱。L1 选测验后点「刷新」，SQLite 的 `memory_snapshots` 和 `memory_snapshot_changes` 各出现一条记录。文档页打开「记忆整理」底部面板，从手机依次运行 L2 测验、问答，L3 画像、学习范围、近期学习。L2 测验只记录「A·1/6，判错」，L2 问答保留独立自述 `2/5)。L3 得到画像 1 条、学习范围 2 条、近期学习 3 条，加上显式偏好 1 条。画像同时引用问答和测验，且两次作答各自归属。SQLite 文档和元数据记录了本次改动。[记忆首页](../../tmp/flow-parity/learn-pace/11-memory-hub.png) · [L2 运行](../../tmp/flow-parity/learn-pace/14-l2-quiz-run.png) · [L3 画像](../../tmp/flow-parity/learn-pace/16-l3-profile.png) · [SQLite 整理快照](../../tmp/flow-parity/learn-pace/db-after-curation/rows.json)
+6. **聊天附加、按需读取与接续。** 在同一个普通问答中打开「记忆」，有四个实测可用槽位。只勾「用户画像」时，当前用户消息保存 `memory_refs=["profile"]`，首个模型请求的系统上下文也只有该槽位。下一轮主动调用 `read_memory` 时，首个请求无需拼入长期记忆，工具结果返回四份有效文档。随后点「接续最近学习」可预览主题、知识点、待作答、回原会话完成题卡，点「附带到本轮」后该简短背景单独进入请求。实测期间，整理前后的路径档案、已批改记录和等待作答状态一致。[记忆选择器](../../tmp/flow-parity/learn-pace/19-chat-memory-picker.png) · [当轮画像](../../tmp/flow-parity/learn-pace/21-chat-profile-turn.png) · [读取记忆](../../tmp/flow-parity/learn-pace/22-chat-read-memory.png) · [学习接续](../../tmp/flow-parity/learn-pace/23-chat-continuation-preview.png) · [SQLite 对话快照](../../tmp/flow-parity/learn-pace/db-chat-attachment-and-read/rows.json)
+
+7. **增量与证据溯源。** 在同一个 LF01 会话追加用七格纸带检查分数等价性，再从手机运行 L2 问答更新。模型实际读入这次续聊，SQLite 中同一会话的已处理指纹从 `a617ba41c558489d` 改为 `c01f96e6de0789e1`，摘要新增纸带练习记录。点「用户画像 → quiz 脚注 → 具体题卡引用 → 打开原活动」，依次进入 L2、L1 和原知识点的「补练依据」；图谱页面同时展示同心三环和可点击展开的证据树。随后实际运行画像「检查」，模型输入附带完整可用的问答和测验证据。[增量运行](../../tmp/flow-parity/learn-pace/25-l2-chat-incremental.png) · [SQLite 增量前](../../tmp/flow-parity/learn-pace/db-before-incremental/rows.json) · [SQLite 增量后](../../tmp/flow-parity/learn-pace/db-after-incremental/rows.json) · [原活动](../../tmp/flow-parity/learn-pace/28-citation-origin.png) · [图谱](../../tmp/flow-parity/learn-pace/29-memory-graph.png) · [画像检查](../../tmp/flow-parity/learn-pace/30-l3-profile-audit.png)
+
+## 三、按流程逐项对比
+
+| 顺序 | 页面交互差异 | 数据流转差异 |
+|---|---|---|
+| 1. 个性化设置 | DeepTutor 有六字段账号档案、草稿和应用；在本次实例中学习者预设下的能力还受账号策略限制。Learn Pace 有三个本机讲解选项及回答风格。 | DeepTutor 把生效档案写入账号记录。Learn Pace 保存本机教学偏好。两端各自另有路径档案和 L3 画像。 |
+| 2. 创建精通目标 | 两端都先填目标再选资料。DeepTutor 可选资料类型更广，在现有会话切到学习。Learn Pace 可直接写文本笔记，大纲就绪后的「开始学习」新开学习会话。 | 两端导师工具都保存了路径档案和单知识点大纲。DeepTutor 的服务端主题响应反映更新，Learn Pace 的本地 SQLite 记录主题和两条会话。 |
+| 3. 作答与下一步 | 两端都提供真题卡及判分反馈。两端都从判错推进到第二张待答题，Learn Pace 主题页额外提供回原会话的按钮。 | DeepTutor 将评估投影为可在 L1 读取的测验实体，正文保留选项字母与答案讲解。Learn Pace 从学习证据关联原题卡还原选项，整理只使用所选答案、判分和过程缺失标记。 |
+| 4. L1 镜像 | DeepTutor 七个模块。Learn Pace 四个，精通入口与问答镜像分开。两端都实测「刷新」后可见变更记录。 | 同一场景下 DeepTutor 在 L1 问答纳入精通和普通聊天，Learn Pace 问答镜像只有普通问答，精通作答通过 L1 测验流入记忆。 |
+| 5. 显式偏好 | 两端普通聊天通过工具保存。DeepTutor 三个公开 L3 槽位未列出显式偏好，Learn Pace 可在第四个槽位直接检查。 | 两端都持久化偏好及来源 Trace。Learn Pace 实跑仍按本机设置输出中文，同时保留「英文讲解公式」的长期偏好。 |
+| 6. 整理和画像 | DeepTutor 桌面文档与运行轨迹并排，支持当次选模型；Learn Pace 手机用独立底部整理面板。 | DeepTutor 用服务端 SSE、Markdown、JSON/JSONL。Learn Pace 用本地运行事件、SQLite 文档与元数据。此次 DeepTutor 产生 5 条单模块画像，Learn Pace 的画像引用两个模块。 |
+| 7. 检查、续聊与溯源 | DeepTutor 画像可跳到测验摘要，该摘要的多段题卡引用停留在文本。Learn Pace 从画像可点到 L2、L1，再点原知识点的补练依据。 | DeepTutor 画像检查把裸模块引用判成畸形 ID。同一会话内容变化后的更新显示 `new=0`。Learn Pace 检查时附上两个模块；同一会话续聊触发重新提炼，更新内容指纹。 |
+| 8. 回到聊天 | Learn Pace 有四槽位当轮附加和明确确认的学习接续。DeepTutor 实测可通过工具按需读取，当前聊天菜单未呈现记忆选择项。 | DeepTutor 的实际 WebSocket 单槽位探针仍拼入四份 L3。Learn Pace 实际安卓请求只带「用户画像」，后续按需通过工具读取四份。 |
+| 9. 进度与推荐 | 两端本次在整理后仍提示处理第二张题卡。 | 两端的观察值均随评分和待答题卡变化。整理前后继续指向同一后续题卡。 |
+
+本轮聚焦精通学习、问答、测验及其记忆闭环。收藏入库、书籍、伙伴、Co-writer、真实 IMA 连接和备份恢复留在本轮范围之外。DeepTutor 学习者预设的能力和菜单结论对应该隔离实例所用的实际策略。所有输入均为合成学习数据。
